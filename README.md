@@ -95,6 +95,8 @@ c++ -std=c++17 -Iinclude your_app.cpp -L. -ljotson
 
 把 `include/jotson/` 与 `src/*.cpp`（不含 `main.cpp`）加入自己的工程即可。
 
+完整 API 使用说明见 **[doc/api.md](doc/api.md)**。
+
 ## API 示例
 
 ```cpp
