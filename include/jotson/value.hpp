@@ -199,7 +199,10 @@ class Arena {
 
 class Document;
 
+struct ParseOptions;
+
 Document parse(std::vector<char> input);
+Document parse(std::vector<char> input, ParseOptions options);
 
 namespace detail {
 
@@ -226,6 +229,7 @@ class Document {
 
  private:
   friend Document parse(std::vector<char> input);
+  friend Document parse(std::vector<char> input, ParseOptions options);
   friend Document detail::parse_region(std::vector<char> input,
                                        std::size_t offset);
 

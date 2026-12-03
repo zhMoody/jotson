@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "jotson/parser.hpp"
 #include "jotson/printer.hpp"
@@ -109,6 +110,64 @@ void test_duplicate_keys() {
   CHECK(members[0].value.as_number() == 3.0);
   CHECK(members[1].key == "b");
   CHECK(members[1].value.as_number() == 2.0);
+}
+
+void test_parse_options_assume_unique_keys() {
+  const char* input = R"({"a":1,"b":[true,null],"c":{"d":"x"}})";
+  const Document strict = jotson::parse(input);
+
+  jotson::ParseOptions options;
+  options.assume_unique_keys = true;
+
+  const Document fast_view = jotson::parse(input, options);
+  CHECK(jotson::print_compact(fast_view) == jotson::print_compact(strict));
+
+  std::vector<char> owned(input, input + std::strlen(input));
+  const Document fast_owned = jotson::parse(std::move(owned), options);
+  CHECK(jotson::print_compact(fast_owned) == jotson::print_compact(strict));
+
+  // 调用方承诺键唯一后不再做重复键合并；违反承诺时重复键原样保留。
+  const Document duplicated =
+      jotson::parse(R"({"a":1,"b":2,"a":3})", options);
+  CHECK(duplicated.root().size() == 3);
+}
+
+// 大量兄弟对象共享同一深度的 scratch；验证复用后内容不串、不残留。
+void test_many_sibling_containers() {
+  constexpr int kObjects = 64;
+  constexpr int kKeys = 20;
+
+  std::string input = "{";
+  for (int i = 0; i < kObjects; ++i) {
+    if (i != 0) {
+      input += ',';
+    }
+    input += "\"o" + std::to_string(i) + "\":{";
+    for (int j = 0; j < kKeys; ++j) {
+      if (j != 0) {
+        input += ',';
+      }
+      input += "\"k" + std::to_string(j) + "\":" +
+               std::to_string(i * kKeys + j);
+    }
+    input += '}';
+  }
+  input += '}';
+
+  const Document document = jotson::parse(input);
+  CHECK(document.root().size() == static_cast<std::size_t>(kObjects));
+  for (int i = 0; i < kObjects; ++i) {
+    const Node* object = document.root().find("o" + std::to_string(i));
+    CHECK(object != nullptr);
+    CHECK(object != nullptr && object->size() == static_cast<std::size_t>(kKeys));
+    for (int j = 0; j < kKeys; ++j) {
+      const Node* value =
+          object == nullptr ? nullptr : object->find("k" + std::to_string(j));
+      CHECK(value != nullptr);
+      CHECK(value != nullptr &&
+            value->as_number() == static_cast<double>(i * kKeys + j));
+    }
+  }
 }
 
 void test_strings() {
@@ -381,6 +440,8 @@ int main() {
   test_scalars();
   test_containers();
   test_duplicate_keys();
+  test_parse_options_assume_unique_keys();
+  test_many_sibling_containers();
   test_strings();
   test_string_boundaries();
   test_numbers();

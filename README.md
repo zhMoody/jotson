@@ -12,6 +12,9 @@
 - **零拷贝**：无转义字符串直接指向输入 buffer，不复制一个字节
 - **零依赖**：只要 C++17 标准库；头文件 + 几个 `.cpp` 就能放进任何工程
 - **查询不建整棵树**：`jsonfmt -q` 沿路径扫描，兄弟值只校验不落节点
+- **单遍处理**：`parse_sax` 边读边回调，147 MB 订单聚合 **160 ms / 149 MiB RSS**
+- **流式 NDJSON**：`parse_ndjson` 逐行读取，147 MB 日志 **182 ms / 1.9 MiB RSS**
+- **并行 NDJSON**：8 线程 **30 ms**，单线程 149 ms，约 **5.0×**
 - **稳**：差分测试、语料对照、变异测试、UBSan；错误带行列号，失败抛 `JsonError`
 - **MIT**：随便用、随便改、随便商用
 
@@ -179,6 +182,62 @@ if (error.empty()) {
 - 命中值仍在原输入 buffer 上解析，普通字符串保持零拷贝
 - 扫描阶段完整校验 JSON，错误位置、重复键、转义键行为与完整解析一致
 - 1M 行文档查询约 24 ms，峰值 RSS 19 MiB
+
+## SAX 单遍聚合
+
+不需要保留整棵树时，`parse_sax` 把 token 直接回调给业务代码：
+
+```cpp
+struct Revenue {
+  double total = 0.0;
+  void on_null() {}
+  void on_bool(bool) {}
+  void on_number(double value) { total += value; }
+  void on_string(std::string_view) {}
+  void on_object_begin() {}
+  void on_object_key(std::string_view) {}
+  void on_object_end() {}
+  void on_array_begin() {}
+  void on_array_end() {}
+};
+
+Revenue revenue;
+jotson::parse_sax(text, revenue);
+```
+
+- 不建 DOM，内存与输入同阶
+- 147 MB、150,000 条订单：DOM + 聚合 203 ms / 476 MiB，SAX + 聚合 160 ms / 149 MiB
+- 回调与 `parse` 共用同一套词法扫描，错误行列号一致
+
+## 流式 NDJSON
+
+日志、导出文件常是一行一个 JSON。`parse_ndjson` 从流里逐行读取，内存只与最长行有关：
+
+```cpp
+std::ifstream input("orders.ndjson", std::ios::binary);
+jotson::parse_ndjson(input, revenue);
+```
+
+- 147 MB、150,000 行：**182 ms / 1.9 MiB RSS**
+- 同样数据整块读入：148 ms / 149 MiB RSS
+- 空行跳过，支持 `\n` / `\r\n`，错误行号是全局行号
+- 每行完整校验，事件连续回调，不建 DOM
+
+## 并行 NDJSON
+
+行与行独立，直接按行边界切给多线程：
+
+```cpp
+std::vector<Counter> parts =
+    jotson::parse_ndjson_parallel(text, 8, [] { return Counter{}; });
+Counter total = merge(parts);
+```
+
+- 147 MB、150,000 行：单线程 149 ms，8 线程 **30 ms**，约 **5.0×**
+- 每线程独立 handler，输入只读，行不会被拆开
+- 错误按输入顺序返回最早的一个，行号是全局行号
+- `threads = 0` 自动取硬件并发数
+- 手动编译时需要 `-pthread`；CMake 目标已自动链接线程库
 
 ## 架构
 
