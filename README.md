@@ -230,13 +230,6 @@ examples/        库调用示例
 cmake/           CMake package 配置模板
 ```
 
-## 优化记录
-
-- `discuss/2026-12-03-flat-core-rewrite.md`：flat arena DOM 重写
-- `discuss/2026-12-03-on-demand-query.md`：on-demand 查询
-- `discuss/2026-12-03-performance-optimization.md`：上一代核心优化
-- `discuss/2026-12-03-benchmark-comparison.md`：各架构对照数据
-
 ## License
 
 [MIT](LICENSE) © 2026 zhMoody

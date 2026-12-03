@@ -27,6 +27,7 @@ compile_commands.json
 
 # 本地/临时目录
 .superpowers/
+discuss/
 .claude/settings.local.json
 
 # 大文件测试数据
