@@ -127,18 +127,19 @@ int main(int argc, char** argv) {
   }
 
   try {
-    const jotson::Document document = jotson::parse(std::move(content));
     if (has_query) {
       std::string query_error;
-      const jotson::Node* selected =
-          jotson::query(document, query_path, query_error);
-      if (selected == nullptr) {
+      const jotson::Document selected = jotson::query_on_demand(
+          std::move(content), query_path, query_error);
+      if (!query_error.empty()) {
         std::cerr << "查询失败: " << query_error << "\n";
         return 1;
       }
-      std::cout << jotson::print_compact(*selected) << '\n';
+      std::cout << jotson::print_compact(selected.root()) << '\n';
       return 0;
     }
+
+    const jotson::Document document = jotson::parse(std::move(content));
     if (compact) {
       std::cout << jotson::print_compact(
                        document.root(), document.source().size() * 3 / 5)

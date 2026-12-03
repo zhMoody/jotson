@@ -13,20 +13,10 @@
 #include "jotson/printer.hpp"
 #include "jotson/query.hpp"
 #include "jotson/value.hpp"
+#include "test_support.hpp"
 
 using jotson::Document;
 using jotson::Node;
-
-static int g_failures = 0;
-
-#define CHECK(cond)                                                        \
-  do {                                                                     \
-    if (!(cond)) {                                                         \
-      std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #cond \
-                << "\n";                                                   \
-      ++g_failures;                                                        \
-    }                                                                      \
-  } while (0)
 
 template <typename Fn>
 void check_json_error(Fn&& fn, std::size_t line, std::size_t column) {
@@ -72,17 +62,6 @@ void check_no_throw(Fn&& fn) {
     std::cerr << "unexpected exception: " << e.what() << "\n";
     ++g_failures;
   }
-}
-
-bool in_source(std::string_view source, std::string_view part) {
-  if (part.empty()) {
-    return true;
-  }
-  const auto source_begin =
-      reinterpret_cast<std::uintptr_t>(source.data());
-  const auto part_begin = reinterpret_cast<std::uintptr_t>(part.data());
-  return part_begin >= source_begin &&
-         part_begin + part.size() <= source_begin + source.size();
 }
 
 void test_scalars() {
@@ -415,10 +394,5 @@ int main() {
   test_query();
   test_zero_copy_and_lifetime();
   test_parse_errors();
-  if (g_failures != 0) {
-    std::cerr << g_failures << " check(s) failed\n";
-    return 1;
-  }
-  std::cout << "ALL TESTS PASSED\n";
-  return 0;
+  return finish_tests();
 }

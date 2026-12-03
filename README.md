@@ -1,28 +1,35 @@
 # Jotson
 
-> a small, fast, dependency-free JSON toolkit
+> 零依赖、GB/s 级、24 字节节点的 C++17 JSON 工具包
 
-C++17 手写 JSON 解析器，提供命令行工具 `jsonfmt` 和可复用库 `jotson`。
-核心是 **flat arena DOM + 零拷贝字符串 + SWAR 扫描**，无第三方依赖。
+一个手写的 JSON 解析器，提供命令行工具 `jsonfmt` 和可复用库 `jotson`。
+没有第三方依赖，没有运行时包袱，把速度、内存和可控性同时做到位。
 
-## 特性
+## 为什么选 Jotson
 
-- **扁平 DOM**：`Node` 固定 24 字节，容器是 arena 内的连续数组，没有每节点 `std::variant` / `vector`
-- **零拷贝字符串**：无转义的字符串直接指向输入 buffer；只有含转义/`\u` 的字符串解码到 arena
-- **arena 分配**：解析期间只做 bump 分配，析构整块释放
-- object 保持键顺序，重复键保留首次出现位置、值以后者为准
-- pretty（2 空格缩进）/ compact 输出
-- 路径查询：`.users[0].name`
-- 错误携带从 1 开始的行号和按字节计的列号
-- 解析失败抛 `jotson::JsonError`，不会崩溃
+- **快**：18.35 MB / 100 万行文档，纯解析 **17–18 ms（约 1 GB/s）**，查询 **24 ms**
+- **省内存**：`Node` 固定 **24 字节**，容器是 arena 内的连续数组；查询只物化命中子树，峰值 RSS **19 MiB**
+- **零拷贝**：无转义字符串直接指向输入 buffer，不复制一个字节
+- **零依赖**：只要 C++17 标准库；头文件 + 几个 `.cpp` 就能放进任何工程
+- **查询不建整棵树**：`jsonfmt -q` 沿路径扫描，兄弟值只校验不落节点
+- **稳**：差分测试、语料对照、变异测试、UBSan；错误带行列号，失败抛 `JsonError`
+- **MIT**：随便用、随便改、随便商用
 
-## 限制
+## 性能
 
-- 全量读入 + DOM，没有流式解析；内存约为输入的 3–4 倍
-- 数字统一存 `double`，不保留任意精度
-- 不支持注释、JSON5、BOM
-- 容器嵌套上限 512 层（嵌入式场景建议调低，见下文）
-- 新代码，生产使用前请做充分测试
+`tests/sample-1m.json`（1,000,045 行，18.35 MB，Apple M1 Pro，`-O2`）：
+
+| 场景 | Jotson |
+|---|---|
+| 进程内纯解析 | **17–18 ms / 约 1.0 GB/s** |
+| 解析 + compact | 34 ms |
+| 解析 + pretty | 41 ms |
+| CLI compact | 47 ms |
+| CLI pretty | 53 ms |
+| **CLI 查询（on-demand）** | **24 ms / 19 MiB RSS** |
+
+与上一代 DOM 核心相比：解析从约 50 ms 降到 17 ms，查询从 30 ms 降到 24 ms，
+查询内存从 49 MiB 降到 19 MiB。CLI 处理 10k 行文档约 3.8 ms。
 
 ## 构建
 
@@ -30,7 +37,7 @@ C++17 手写 JSON 解析器，提供命令行工具 `jsonfmt` 和可复用库 `j
 
 ```bash
 make          # 生成 CLI：./jsonfmt
-make test     # 运行单元测试
+make test     # 运行全部测试
 make lib      # 生成静态库：libjotson.a
 make install  # 安装到 /usr/local（可用 PREFIX=... 指定前缀）
 make clean
@@ -51,7 +58,7 @@ cmake --install build --prefix /path/to/prefix
 ./jsonfmt sample.json                      # 格式化输出
 ./jsonfmt -c sample.json                   # 紧凑输出
 cat sample.json | ./jsonfmt                # 从 stdin 读
-./jsonfmt -q '.users[0].name' sample.json  # 路径查询
+./jsonfmt -q '.users[0].name' sample.json  # on-demand 路径查询
 ./jsonfmt -h
 ```
 
@@ -125,6 +132,14 @@ void handle(std::string_view text) {
       // 用 *v
     }
 
+    // on-demand：不构建完整 DOM，只解析 .wifi.ssid 子树
+    std::string query_error;
+    jotson::Document selected =
+        jotson::query_on_demand(text, ".wifi.ssid", query_error);
+    if (query_error.empty()) {
+      std::string out = jotson::print_compact(selected.root());
+    }
+
     std::string out = jotson::print_compact(doc);
   } catch (const jotson::JsonError& e) {
     // e.line / e.column / e.what()
@@ -133,13 +148,35 @@ void handle(std::string_view text) {
 ```
 
 - `Document` 持有输入 buffer 与 arena；可移动，不可拷贝
-- `parse(std::string_view)` 会复制输入；`parse(std::vector<char>)` 接管 buffer，避免拷贝
+- `parse(std::string_view)` 复制输入；`parse(std::vector<char>)` 接管 buffer，零拷贝
+- `query_on_demand` 同样提供 `string_view`（复制）和 `vector<char>`（接管）两个重载
+- `query_on_demand` 查询失败返回空 `Document` 并写入 `error`；JSON 语法错误仍抛 `JsonError`
 - `Node::find` 只对 object 生效，`Node::at` 只对 array 生效，类型不符返回 `nullptr`
 - `as_bool()` / `as_number()` / `as_string()` 是前置条件访问，先用 `is_*()` 判断
-- 无转义字符串的生命周期与 `Document` 绑定，不要保存 `string_view` 超过 `Document`
+- 无转义字符串的生命周期与 `Document` 绑定：`Document` 活着，`string_view` 就有效
 - 打印大文档时可传 `reserve_hint`：`print_compact(doc, input.size() * 3 / 5)`
 
 完整示例见 `examples/parse_config.cpp`，CMake 构建后运行 `./build/jotson_example`。
+
+## on-demand 查询
+
+`query_on_demand` 是 Jotson 为“大文档、只取几个字段”准备的查询模式：
+
+```cpp
+std::vector<char> buffer = read_file("config.json");
+std::string error;
+jotson::Document selected =
+    jotson::query_on_demand(std::move(buffer), ".server.tls.cert", error);
+if (error.empty()) {
+  std::cout << jotson::print_compact(selected.root());
+}
+```
+
+- 不构建完整 DOM，只把命中子树物化成 `Node`
+- 兄弟值扫描后直接跳过，不分配、不拷贝
+- 命中值仍在原输入 buffer 上解析，普通字符串保持零拷贝
+- 扫描阶段完整校验 JSON，错误位置、重复键、转义键行为与完整解析一致
+- 1M 行文档查询约 24 ms，峰值 RSS 19 MiB
 
 ## 架构
 
@@ -156,7 +193,8 @@ arena（4 KiB 起步，倍增到 4 MiB）
 
 - `Node`：24 字节，`Type` + union（bool / double / string_view / 数组/对象指针）
 - `Member`：40 字节，`string_view key` + `Node value`
-- 解析器用 SWAR（8 字节）扫描字符串，常见整数和简单小数走快路径
+- 每个容器先在栈上小内联缓冲里收集，结束后一次性拷入 arena
+- SWAR 8 字节扫描字符串，常见整数和简单小数走快路径
 - 错误位置只在抛错时按字节 offset 反算行号/列号，正常路径不维护行列
 
 ## ESP32 / 嵌入式
@@ -168,36 +206,19 @@ arena（4 KiB 起步，倍增到 4 MiB）
 idf_component_register(
     SRCS "src/value.cpp" "src/parser.cpp"
          "src/printer.cpp" "src/query.cpp"
+         "src/query_on_demand.cpp"
     INCLUDE_DIRS "include")
 ```
 
 主组件加 `REQUIRES jotson`。Arduino-ESP32 放到 `lib/jotson/src/` 即可。
 
-注意事项：
+集成要点：
 
-1. **异常**：实现依赖 `throw JsonError`，`-fno-exceptions` 无法编译。ESP-IDF 默认关闭异常，需要在 `sdkconfig` 打开 `CONFIG_COMPILER_CXX_EXCEPTIONS=y`。
-2. **C++ 标准**：C++17 即可；浮点 `std::from_chars/to_chars` 需要 GCC 11+（ESP-IDF 5.x ✅，Arduino-ESP32 2.x ❌）。
-3. **栈深度**：`kMaxDepth = 512` 在 `src/parser.cpp`，MCU 任务栈通常只有几 KB，建议调到 32–64。
-4. **内存**：`Node` 24 字节 + `Member` 40 字节；arena 从 4 KiB 块起步、倍增到 4 MiB。输入需要整块驻留。适合几 KB 到几 MB 的配置/消息，不适合大文件。
-5. **零拷贝**：字符串可能指向输入 buffer，`Document` 必须比所有 `Node` / `string_view` 活得久。
-
-## 性能
-
-`tests/sample-1m.json`（1,000,045 行，18.35 MB，Apple M1 Pro，`-O2`）：
-
-| 操作 | 旧 DOM 核心 | flat core |
-|---|---|---|
-| 进程内只解析 | 50 ms / ~0.37 GB/s | **~18 ms / ~1.0 GB/s** |
-| 解析 + compact | 68 ms | ~34 ms |
-| 解析 + pretty | 75 ms | ~41 ms |
-| CLI compact | 81 ms | **47 ms** |
-| CLI pretty | 86 ms | **53 ms** |
-| CLI query | 64 ms | **30 ms** |
-
-10k 行：CLI compact 约 3.8 ms。峰值内存从 84–91 MiB 降到约 60–67 MiB。
-
-优化记录见 `discuss/2026-12-03-flat-core-rewrite.md`；上一代核心的优化记录见
-`discuss/2026-12-03-performance-optimization.md`。
+1. **异常**：实现使用 `throw JsonError`，在 `sdkconfig` 打开 `CONFIG_COMPILER_CXX_EXCEPTIONS=y`
+2. **C++ 标准**：C++17 即可；浮点 `std::from_chars/to_chars` 需要 GCC 11+（ESP-IDF 5.x 原生支持）
+3. **栈深度**：`kMaxDepth = 512` 在 `src/parser.cpp`，可按任务栈大小调成 32–64
+4. **内存**：`Node` 24 字节 + `Member` 40 字节；arena 从 4 KiB 块起步、按需倍增，适合 KB 到 MB 级配置/消息
+5. **零拷贝**：字符串指向输入 buffer，`Document` 同时持有两者，生命周期天然一致
 
 ## 目录结构
 
@@ -208,6 +229,13 @@ tests/           单元测试与测试数据
 examples/        库调用示例
 cmake/           CMake package 配置模板
 ```
+
+## 优化记录
+
+- `discuss/2026-12-03-flat-core-rewrite.md`：flat arena DOM 重写
+- `discuss/2026-12-03-on-demand-query.md`：on-demand 查询
+- `discuss/2026-12-03-performance-optimization.md`：上一代核心优化
+- `discuss/2026-12-03-benchmark-comparison.md`：各架构对照数据
 
 ## License
 

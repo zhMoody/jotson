@@ -136,6 +136,15 @@ class ParserImpl {
     return root;
   }
 
+  // on-demand 查询使用：从指定偏移解析单个值，不检查尾部内容。
+  Node parse_at(std::size_t offset) {
+    pos_ = offset;
+    skip_whitespace();
+    Node root;
+    parse_value(root, 0);
+    return root;
+  }
+
  private:
   std::string_view input_;
   Arena& arena_;
@@ -647,5 +656,22 @@ Document parse(std::string_view input) {
   std::vector<char> buffer(input.begin(), input.end());
   return parse(std::move(buffer));
 }
+
+namespace detail {
+
+Document parse_region(std::vector<char> input, std::size_t offset) {
+  Document document;
+  document.input_ = std::move(input);
+
+  const std::string_view view =
+      document.input_.empty()
+          ? std::string_view{}
+          : std::string_view(document.input_.data(), document.input_.size());
+  ParserImpl parser(view, document.arena_);
+  document.root_ = parser.parse_at(offset);
+  return document;
+}
+
+}  // namespace detail
 
 }  // namespace jotson

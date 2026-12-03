@@ -201,6 +201,14 @@ class Document;
 
 Document parse(std::vector<char> input);
 
+namespace detail {
+
+// 库内部接口：解析 input 中 offset 处的单个 JSON 值，不检查尾部内容。
+// 调用方负责保证该位置开始是一个合法且完整的值（例如 on-demand 查询）。
+Document parse_region(std::vector<char> input, std::size_t offset);
+
+}  // namespace detail
+
 // 一份解析后的文档：持有输入 buffer 与 arena，字符串可能指向二者。
 // 可移动；移动后节点指针仍有效。
 class Document {
@@ -218,6 +226,8 @@ class Document {
 
  private:
   friend Document parse(std::vector<char> input);
+  friend Document detail::parse_region(std::vector<char> input,
+                                       std::size_t offset);
 
   std::vector<char> input_;
   Arena arena_;

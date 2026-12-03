@@ -1,6 +1,7 @@
 # 构建产物
 jsonfmt
 test_json
+test_query_on_demand
 cppPlayground
 libjotson.a
 *.o

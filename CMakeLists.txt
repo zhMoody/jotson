@@ -15,6 +15,7 @@ add_library(jotson
   src/parser.cpp
   src/printer.cpp
   src/query.cpp
+  src/query_on_demand.cpp
 )
 add_library(jotson::jotson ALIAS jotson)
 
@@ -38,6 +39,10 @@ if(JOTSON_BUILD_TESTS)
   add_executable(test_json tests/test_json.cpp)
   target_link_libraries(test_json PRIVATE jotson::jotson)
   add_test(NAME jotson_tests COMMAND test_json)
+
+  add_executable(test_query_on_demand tests/test_query_on_demand.cpp)
+  target_link_libraries(test_query_on_demand PRIVATE jotson::jotson)
+  add_test(NAME jotson_on_demand_tests COMMAND test_query_on_demand)
 endif()
 
 if(JOTSON_BUILD_EXAMPLES)
