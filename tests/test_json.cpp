@@ -170,6 +170,14 @@ void test_many_sibling_containers() {
   }
 }
 
+void test_escaped_object_keys() {
+  // 转义键必须复制进 arena，后续字符串解析复用 scratch 不能覆盖它。
+  const Document document =
+      jotson::parse("{\"a\\tb\":1,\"next\":\"long value\"}");
+  CHECK(document.root().find("a\tb") != nullptr);
+  CHECK(document.root().find("a\tb")->as_number() == 1.0);
+}
+
 void test_strings() {
   const Document document = jotson::parse(
       "\"a\\nb\\\"c\\\\d\\u4F60\\u597D\\/\\uD83D\\uDE00\"");
@@ -442,6 +450,7 @@ int main() {
   test_duplicate_keys();
   test_parse_options_assume_unique_keys();
   test_many_sibling_containers();
+  test_escaped_object_keys();
   test_strings();
   test_string_boundaries();
   test_numbers();

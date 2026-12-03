@@ -7,6 +7,7 @@ QUERY_TEST_BIN  := test_query_on_demand
 SAX_TEST_BIN    := test_sax
 NDJSON_TEST_BIN := test_ndjson
 PARALLEL_TEST_BIN := test_ndjson_parallel
+STRUCT_TEST_BIN := test_structural_index
 LIB             := libjotson.a
 PREFIX          ?= /usr/local
 
@@ -34,12 +35,16 @@ $(NDJSON_TEST_BIN): $(LIB_SRCS) tests/test_ndjson.cpp
 $(PARALLEL_TEST_BIN): $(LIB_SRCS) tests/test_ndjson_parallel.cpp
 	$(CXX) $(CXXFLAGS) $(LIB_SRCS) tests/test_ndjson_parallel.cpp -pthread -o $@
 
-test: $(TEST_BIN) $(QUERY_TEST_BIN) $(SAX_TEST_BIN) $(NDJSON_TEST_BIN) $(PARALLEL_TEST_BIN)
+$(STRUCT_TEST_BIN): $(LIB_SRCS) tests/test_structural_index.cpp
+	$(CXX) $(CXXFLAGS) $(LIB_SRCS) tests/test_structural_index.cpp -o $@
+
+test: $(TEST_BIN) $(QUERY_TEST_BIN) $(SAX_TEST_BIN) $(NDJSON_TEST_BIN) $(PARALLEL_TEST_BIN) $(STRUCT_TEST_BIN)
 	./$(TEST_BIN)
 	./$(QUERY_TEST_BIN)
 	./$(SAX_TEST_BIN)
 	./$(NDJSON_TEST_BIN)
 	./$(PARALLEL_TEST_BIN)
+	./$(STRUCT_TEST_BIN)
 
 run: $(TARGET)
 	./$(TARGET)
@@ -76,6 +81,7 @@ clean:
 	       $(QUERY_TEST_BIN) $(QUERY_TEST_BIN).dSYM \
 	       $(SAX_TEST_BIN) $(SAX_TEST_BIN).dSYM \
 	       $(NDJSON_TEST_BIN) $(NDJSON_TEST_BIN).dSYM \
-	       $(PARALLEL_TEST_BIN) $(PARALLEL_TEST_BIN).dSYM $(LIB) $(LIB_OBJS)
+	       $(PARALLEL_TEST_BIN) $(PARALLEL_TEST_BIN).dSYM \
+	       $(STRUCT_TEST_BIN) $(STRUCT_TEST_BIN).dSYM $(LIB) $(LIB_OBJS)
 
 .PHONY: all test run lib install clean

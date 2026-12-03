@@ -17,6 +17,8 @@ add_library(jotson
   src/printer.cpp
   src/query.cpp
   src/query_on_demand.cpp
+  src/query_on_demand_fast.cpp
+  src/structural_index.cpp
 )
 add_library(jotson::jotson ALIAS jotson)
 
@@ -57,6 +59,10 @@ if(JOTSON_BUILD_TESTS)
   add_executable(test_ndjson_parallel tests/test_ndjson_parallel.cpp)
   target_link_libraries(test_ndjson_parallel PRIVATE jotson::jotson)
   add_test(NAME jotson_ndjson_parallel_tests COMMAND test_ndjson_parallel)
+
+  add_executable(test_structural_index tests/test_structural_index.cpp)
+  target_link_libraries(test_structural_index PRIVATE jotson::jotson)
+  add_test(NAME jotson_structural_index_tests COMMAND test_structural_index)
 endif()
 
 if(JOTSON_BUILD_EXAMPLES)

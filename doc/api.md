@@ -195,9 +195,28 @@ if (!error.empty()) {
 
 - 只把命中子树解析成 `Node`，兄弟值扫描后直接跳过
 - 命中值仍在原输入 buffer 上解析，普通字符串保持零拷贝
-- 扫描阶段仍完整校验 JSON：语法错误抛 `JsonError`，错误行列号与 `parse` 一致
+- 默认完整校验 JSON：语法错误抛 `JsonError`，错误行列号与 `parse` 一致
 - 查询失败返回空 `Document`（`root()` 为 null）并写入 `error`
 - `vector<char>` 重载接管输入；`string_view` 重载复制输入
+
+### 大文件单点查询
+
+大输入只想取一个路径时，可以关闭全量校验，使用 SIMD 结构索引：
+
+```cpp
+jotson::QueryOptions options;
+options.validate = false;
+
+jotson::Document selected =
+    jotson::query_on_demand(std::move(buffer), ".orders[75000]", error, options);
+```
+
+- `validate = true`（默认）：完整校验整份输入，语义与 `parse` 一致
+- `validate = false`：只遍历查询路径，跳过兄弟值；命中子树仍由 `parse` 完整校验
+- 未命中部分的语法错误不会被发现，适合可信输入
+- 重复键按首次命中处理；转义键、重复键探测失败等边界会回退到标量完整校验
+- `validate = false` 且输入足够大时启用 64 字节 SIMD 结构索引；NEON / AVX2 / SSE2 自动选择，没有 SIMD 或输入过小时退回标量路径
+- 154 MB 订单实测（Apple M1 Pro）：标量全量校验约 145–175 ms；快路径 `.orders[75000]` 约 35–37 ms（4.2–4.4 GB/s），`.orders[0]` 约 29–34 ms，最后一个元素约 41–47 ms（3.3–3.8 GB/s）
 
 ## SAX 单遍解析
 
@@ -351,7 +370,8 @@ std::string out = jotson::print_compact(array);  // [1,"two"]
 | `Node::size()` | array / object 元素数 |
 | `Node::elements()` / `members()` | 连续元素 / 成员指针 |
 | `query(node, path, error)` | 在 DOM 上按路径查询 |
-| `query_on_demand(input, path, error)` | 只物化命中子树 |
+| `query_on_demand(input, path, error)` | 只物化命中子树，默认完整校验 |
+| `query_on_demand(input, path, error, QueryOptions)` | `validate=false` 启用 SIMD 单点快路径 |
 | `parse_sax(input, handler)` | 单遍事件式解析，不建 DOM |
 | `parse_ndjson(input, handler)` | NDJSON 逐行解析，流式内存有界 |
 | `parse_ndjson_parallel(input, threads, factory)` | 多线程 NDJSON，返回每线程 handler |

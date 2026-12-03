@@ -213,7 +213,7 @@ class ParserImpl : private Lexer {
       if (pos_ >= input_.size() || input_[pos_] != '"') {
         fail(pos_, "expected object key");
       }
-      const std::string_view key = parse_string();
+      const std::string_view key = parse_arena_string();
 
       skip_whitespace();
       if (pos_ >= input_.size() || input_[pos_] != ':') {

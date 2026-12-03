@@ -18,7 +18,7 @@
 namespace {
 
 void print_usage(std::ostream& out) {
-  out << "usage: jsonfmt [-c|--compact] [-q PATH] [-h|--help] [file]\n";
+  out << "usage: jsonfmt [-c|--compact] [-q PATH [-u|--unchecked]] [-h|--help] [file]\n";
 }
 
 enum class ReadStatus { Ok, OpenFailed, ReadFailed };
@@ -78,6 +78,7 @@ std::vector<char> read_stdin() {
 int main(int argc, char** argv) {
   bool compact = false;
   bool has_query = false;
+  bool unchecked = false;
   bool has_file = false;
   std::string query_path;
   std::string path;
@@ -93,6 +94,8 @@ int main(int argc, char** argv) {
       }
       query_path = argv[++i];
       has_query = true;
+    } else if (arg == "-u" || arg == "--unchecked") {
+      unchecked = true;
     } else if (arg == "-h" || arg == "--help") {
       print_usage(std::cout);
       return 0;
@@ -129,8 +132,10 @@ int main(int argc, char** argv) {
   try {
     if (has_query) {
       std::string query_error;
+      jotson::QueryOptions options;
+      options.validate = !unchecked;
       const jotson::Document selected = jotson::query_on_demand(
-          std::move(content), query_path, query_error);
+          std::move(content), query_path, query_error, options);
       if (!query_error.empty()) {
         std::cerr << "查询失败: " << query_error << "\n";
         return 1;

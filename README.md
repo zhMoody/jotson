@@ -12,6 +12,7 @@
 - **零拷贝**：无转义字符串直接指向输入 buffer，不复制一个字节
 - **零依赖**：只要 C++17 标准库；头文件 + 几个 `.cpp` 就能放进任何工程
 - **查询不建整棵树**：`jsonfmt -q` 沿路径扫描，兄弟值只校验不落节点
+- **大文件单点查询**：SIMD 结构索引 + lazy validation，154 MB 订单取 `.orders[75000]` 约 35–37 ms（4.2–4.4 GB/s），首元素约 29–34 ms
 - **单遍处理**：`parse_sax` 边读边回调，147 MB 订单聚合 **160 ms / 149 MiB RSS**
 - **流式 NDJSON**：`parse_ndjson` 逐行读取，147 MB 日志 **182 ms / 1.9 MiB RSS**
 - **并行 NDJSON**：8 线程 **30 ms**，单线程 149 ms，约 **5.0×**
@@ -62,6 +63,7 @@ cmake --install build --prefix /path/to/prefix
 ./jsonfmt -c sample.json                   # 紧凑输出
 cat sample.json | ./jsonfmt                # 从 stdin 读
 ./jsonfmt -q '.users[0].name' sample.json  # on-demand 路径查询
+./jsonfmt -q '.orders[75000]' -u orders.json  # 大文件单点查询，启用 SIMD 快路径
 ./jsonfmt -h
 ```
 
@@ -180,8 +182,23 @@ if (error.empty()) {
 - 不构建完整 DOM，只把命中子树物化成 `Node`
 - 兄弟值扫描后直接跳过，不分配、不拷贝
 - 命中值仍在原输入 buffer 上解析，普通字符串保持零拷贝
-- 扫描阶段完整校验 JSON，错误位置、重复键、转义键行为与完整解析一致
+- 默认完整校验 JSON，错误位置、重复键、转义键行为与完整解析一致
 - 1M 行文档查询约 24 ms，峰值 RSS 19 MiB
+
+大文件只查一个位置时，可以关闭全量校验，启用 SIMD 快路径：
+
+```cpp
+jotson::QueryOptions options;
+options.validate = false;  // 只遍历查询路径，不校验未命中部分
+
+jotson::Document selected = jotson::query_on_demand(
+    std::move(buffer), ".orders[75000]", error, options);
+```
+
+- `validate = false` 时使用 64 字节 SIMD 结构索引，跳过兄弟值不做语法校验
+- 命中子树仍由 `parse` 完整校验，返回的 `Document` 本身合法
+- 适合可信数据、大文件单点查询；未命中部分的错误不会被发现
+- 154 MB 订单实测：标量全量校验约 145–175 ms；快路径 `.orders[75000]` 约 35–37 ms（4.2–4.4 GB/s），`.orders[0]` 约 29–34 ms，最后一个元素约 41–47 ms（3.3–3.8 GB/s）
 
 ## SAX 单遍聚合
 

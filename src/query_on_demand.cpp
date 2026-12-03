@@ -4,12 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include "jotson/detail/path.hpp"
+#include "jotson/detail/query_fast.hpp"
 #include "jotson/error.hpp"
 
 namespace jotson {
@@ -70,77 +71,10 @@ void append_utf8(std::string& out, std::uint32_t cp) {
   }
 }
 
-struct Segment {
-  bool is_index = false;
-  std::string_view key;
-  std::size_t index = 0;
-};
-
-// 与 query.cpp 相同的路径语法；错误消息保持一致。
-bool parse_path(std::string_view path, std::vector<Segment>& segments,
-                std::string& error) {
-  segments.clear();
-  error.clear();
-  if (path.empty()) {
-    error = "路径为空";
-    return false;
-  }
-  if (path.front() != '.' && path.front() != '[') {
-    error = "路径必须以 '.' 或 '[' 开头";
-    return false;
-  }
-
-  std::size_t pos = 0;
-  while (pos < path.size()) {
-    if (path[pos] == '.') {
-      ++pos;
-      const std::size_t start = pos;
-      while (pos < path.size() && path[pos] != '.' && path[pos] != '[') {
-        ++pos;
-      }
-      if (start == pos) {
-        error = "路径中出现空键名";
-        return false;
-      }
-      segments.push_back({false, path.substr(start, pos - start), 0});
-    } else if (path[pos] == '[') {
-      ++pos;
-      const std::size_t start = pos;
-      while (pos < path.size() && path[pos] != ']') {
-        if (!is_digit(path[pos])) {
-          error = "数组下标必须是数字";
-          return false;
-        }
-        ++pos;
-      }
-      if (pos >= path.size() || pos == start) {
-        error = "数组下标格式错误";
-        return false;
-      }
-
-      std::size_t index = 0;
-      for (std::size_t i = start; i < pos; ++i) {
-        const std::size_t digit = static_cast<std::size_t>(path[i] - '0');
-        if (index > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
-          error = "数组下标溢出";
-          return false;
-        }
-        index = index * 10 + digit;
-      }
-      ++pos;  // ']'
-      segments.push_back({true, {}, index});
-    } else {
-      error = "路径中出现非法字符";
-      return false;
-    }
-  }
-  return true;
-}
-
 // 扫描并校验整份输入，只记录路径命中值的字节区间；不构建完整 DOM。
 class LazyQueryScanner {
  public:
-  LazyQueryScanner(std::string_view input, const std::vector<Segment>& segments,
+  LazyQueryScanner(std::string_view input, const std::vector<detail::PathSegment>& segments,
                    bool path_valid, std::string path_error)
       : input_(input),
         segments_(segments),
@@ -184,7 +118,7 @@ class LazyQueryScanner {
   };
 
   std::string_view input_;
-  const std::vector<Segment>& segments_;
+  const std::vector<detail::PathSegment>& segments_;
   bool path_valid_;
   std::string path_error_;
   std::size_t pos_ = 0;
@@ -232,7 +166,7 @@ class LazyQueryScanner {
       return;
     }
 
-    const Segment& segment = segments_[seg_index];
+    const detail::PathSegment& segment = segments_[seg_index];
     const char c = input_[pos_];
     if (segment.is_index) {
       if (c != '[') {
@@ -769,21 +703,35 @@ class LazyQueryScanner {
 }  // namespace
 
 Document query_on_demand(std::vector<char> input, std::string_view path,
-                         std::string& error) {
+                         std::string& error, QueryOptions options) {
   error.clear();
 
-  std::vector<Segment> segments;
+  std::vector<detail::PathSegment> segments;
   std::string path_error;
-  const bool path_valid = parse_path(path, segments, path_error);
+  const bool path_valid = detail::parse_path(path, segments, path_error);
+
+  const std::string_view view =
+      input.empty() ? std::string_view{}
+                    : std::string_view(input.data(), input.size());
+  // 大输入且关闭全量校验时走 SIMD 结构索引；其余情况保留标量语义。
+  constexpr std::size_t kFastPathMinBytes = 4096;
+  if (!options.validate && view.size() >= kFastPathMinBytes) {
+    detail::FastQueryOutcome fast =
+        detail::try_query_on_demand_fast(view, segments, path_valid, path_error);
+    if (fast.handled) {
+      if (!fast.found) {
+        error = std::move(fast.error);
+        return Document();
+      }
+      return detail::parse_region(std::move(input), fast.begin);
+    }
+  }
 
   std::size_t begin = 0;
   std::size_t end = 0;
   std::string query_error;
   bool found = false;
   {
-    const std::string_view view =
-        input.empty() ? std::string_view{}
-                      : std::string_view(input.data(), input.size());
     LazyQueryScanner scanner(view, segments, path_valid, std::move(path_error));
     found = scanner.run(begin, end, query_error);
   }
@@ -795,10 +743,20 @@ Document query_on_demand(std::vector<char> input, std::string_view path,
   return detail::parse_region(std::move(input), begin);
 }
 
+Document query_on_demand(std::vector<char> input, std::string_view path,
+                         std::string& error) {
+  return query_on_demand(std::move(input), path, error, QueryOptions{});
+}
+
+Document query_on_demand(std::string_view input, std::string_view path,
+                         std::string& error, QueryOptions options) {
+  std::vector<char> buffer(input.begin(), input.end());
+  return query_on_demand(std::move(buffer), path, error, options);
+}
+
 Document query_on_demand(std::string_view input, std::string_view path,
                          std::string& error) {
-  std::vector<char> buffer(input.begin(), input.end());
-  return query_on_demand(std::move(buffer), path, error);
+  return query_on_demand(input, path, error, QueryOptions{});
 }
 
 }  // namespace jotson

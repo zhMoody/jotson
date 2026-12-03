@@ -9,6 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "jotson/detail/path.hpp"
+#include "jotson/detail/query_fast.hpp"
+#include "jotson/detail/structural_index.hpp"
 #include "jotson/error.hpp"
 #include "jotson/parser.hpp"
 #include "jotson/printer.hpp"
@@ -462,6 +465,129 @@ void test_selected_subtree_values() {
   CHECK(null_value.root().is_null());
 }
 
+std::string make_large_document() {
+  std::string out = R"({"meta":{"rows":200},"orders":[)";
+  for (int i = 0; i < 200; ++i) {
+    if (i != 0) {
+      out += ',';
+    }
+    out += R"({"orderNo":"SO)" + std::to_string(i) +
+           R"(","status":")" + (i % 3 == 0 ? "refunded" : "paid") +
+           R"(","buyer":{"name":"用户)" + std::to_string(i) +
+           R"(","city":"城市)" + std::to_string(i % 7) +
+           R"("},"items":[{"sku":"SKU-)" + std::to_string(i) +
+           R"(","qty":)" + std::to_string(i % 5 + 1) +
+           R"(}],"pricing":{"total":)" + std::to_string(i) + ".75" +
+           R"(},"note":"line\nbreak你好","tags":["a","b","c"]})";
+  }
+  out += R"(],"a\tb":{"x":[1,2,{"y":"z"}]}})";
+  return out;
+}
+
+QueryOutcome run_lazy_unchecked(std::string_view input, std::string_view path) {
+  QueryOutcome outcome;
+  try {
+    jotson::QueryOptions options;
+    options.validate = false;
+    const Document selected =
+        jotson::query_on_demand(input, path, outcome.error, options);
+    if (!outcome.error.empty()) {
+      return outcome;
+    }
+    outcome.found = true;
+    outcome.compact = jotson::print_compact(selected.root());
+  } catch (const jotson::JsonError& error) {
+    outcome.threw = true;
+    outcome.message = error.what();
+    outcome.line = error.line;
+    outcome.column = error.column;
+  }
+  return outcome;
+}
+
+void test_randomized_large_unchecked() {
+  std::mt19937 rng(20261204);
+  for (int round = 0; round < 12; ++round) {
+    std::string input = "[";
+    std::vector<std::string> paths;
+    for (int i = 0; i < 80; ++i) {
+      if (i != 0) {
+        input += ',';
+      }
+      const std::string element_path = "[" + std::to_string(i) + "]";
+      std::vector<std::string> children;
+      generate_value(rng, 0, input, element_path, children);
+      paths.insert(paths.end(), children.begin(), children.end());
+    }
+    input += ']';
+    if (input.size() < 4096) {
+      continue;
+    }
+
+    const Document document = jotson::parse(input);
+    for (const std::string& path : paths) {
+      const QueryOutcome expected = run_full(document, path);
+      const QueryOutcome actual = run_lazy_unchecked(input, path);
+      if (!same_outcome(expected, actual, true)) {
+        report_mismatch(input, path, expected, actual);
+        ++g_failures;
+        return;
+      }
+    }
+  }
+}
+
+void test_large_unchecked_differential() {
+  const std::string input = make_large_document();
+  CHECK(input.size() > 4096);
+  const Document document = jotson::parse(input);
+
+  const char* paths[] = {
+      ".orders",
+      ".orders[0]",
+      ".orders[99]",
+      ".orders[199]",
+      ".orders[200]",
+      ".orders[0].buyer",
+      ".orders[0].buyer.city",
+      ".orders[0].buyer.name",
+      ".orders[0].buyer.name.x",
+      ".orders[0].items[0]",
+      ".orders[0].items[0].sku",
+      ".orders[0].items[9]",
+      ".orders[0].pricing.total",
+      ".orders[0].tags[2]",
+      ".orders[0].note",
+      ".missing",
+      ".orders[0].missing",
+      ".orders[0].items[0].missing",
+      ".orders[999999]",
+      ".a	b.x[2].y",
+  };
+  for (const char* path : paths) {
+    const QueryOutcome expected = run_full(document, path);
+    const QueryOutcome actual = run_lazy_unchecked(input, path);
+    if (!same_outcome(expected, actual, true)) {
+      report_mismatch(input, path, expected, actual);
+      ++g_failures;
+    }
+  }
+
+  // 确认快路径确实被调用，而不是静默退回标量。
+  if (jotson::detail::structural_index_simd_available()) {
+    std::vector<jotson::detail::PathSegment> segments;
+    std::string path_error;
+    const bool valid =
+        jotson::detail::parse_path(".orders[150]", segments, path_error);
+    CHECK(valid);
+    const jotson::detail::FastQueryOutcome fast =
+        jotson::detail::try_query_on_demand_fast(input, segments, valid,
+                                                 path_error);
+    CHECK(fast.handled);
+    CHECK(fast.found);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -475,5 +601,7 @@ int main() {
   test_mutated_inputs_error_parity();
   test_vector_overload_and_lifetime();
   test_selected_subtree_values();
+  test_randomized_large_unchecked();
+  test_large_unchecked_differential();
   return finish_tests();
 }
