@@ -12,8 +12,7 @@ namespace {
 
 constexpr char kHexDigits[] = "0123456789abcdef";
 
-// 预分配缓冲的顺序写入器：避免 std::string 每次 push_back 的容量检查。
-// take() 只调整 size，不复制数据。
+// 预分配缓冲的顺序写入器：take() 只收缩 size，不复制数据。
 class Sink {
  public:
   explicit Sink(std::size_t reserve_hint) {
@@ -121,7 +120,8 @@ void append_escaped_string(Sink& out, std::string_view text) {
         break;
       default: {
         const auto byte = static_cast<unsigned char>(text[i]);
-        const char escape[6] = {'\\', 'u', '0', '0', kHexDigits[(byte >> 4) & 0xF],
+        const char escape[6] = {'\\', 'u', '0', '0',
+                                kHexDigits[(byte >> 4) & 0xF],
                                 kHexDigits[byte & 0xF]};
         out.append(escape, 6);
         break;
@@ -134,8 +134,7 @@ void append_escaped_string(Sink& out, std::string_view text) {
 
 // 用最短往返表示输出 double，整数值不带 ".0"。
 void append_number(Sink& out, double number) {
-  // 小整数值用整数 to_chars 更快；100000 起与 double 的最短表示可能不同，
-  // 因此阈值取严格小于 100000。单独处理 -0 的符号位。
+  // 小整数值用整数 to_chars 更快；100000 起与 double 的最短表示可能不同。
   if (std::isfinite(number) && std::abs(number) < 100000.0 &&
       number == std::trunc(number)) {
     if (number == 0.0) {
@@ -163,32 +162,30 @@ void append_newline_and_indent(Sink& out, int level, int indent) {
   out.append(' ', static_cast<std::size_t>(level * indent));
 }
 
-void print_value(const Json& value, Sink& out, bool pretty, int indent,
+void print_value(const Node& value, Sink& out, bool pretty, int indent,
                  int level);
 
-void print_object(const Json::Object& object, Sink& out, bool pretty,
-                  int indent, int level) {
-  if (object.empty()) {
+void print_object(const Member* members, std::uint32_t size, Sink& out,
+                  bool pretty, int indent, int level) {
+  if (size == 0) {
     out.append("{}", 2);
     return;
   }
 
   out.put('{');
-  bool first = true;
-  for (const auto& [key, item] : object) {
-    if (!first) {
+  for (std::uint32_t i = 0; i < size; ++i) {
+    if (i != 0) {
       out.put(',');
     }
-    first = false;
     if (pretty) {
       append_newline_and_indent(out, level + 1, indent);
     }
-    append_escaped_string(out, key);
+    append_escaped_string(out, members[i].key);
     out.put(':');
     if (pretty) {
       out.put(' ');
     }
-    print_value(item, out, pretty, indent, level + 1);
+    print_value(members[i].value, out, pretty, indent, level + 1);
   }
   if (pretty) {
     append_newline_and_indent(out, level, indent);
@@ -196,24 +193,22 @@ void print_object(const Json::Object& object, Sink& out, bool pretty,
   out.put('}');
 }
 
-void print_array(const Json::Array& array, Sink& out, bool pretty, int indent,
-                 int level) {
-  if (array.empty()) {
+void print_array(const Node* elements, std::uint32_t size, Sink& out,
+                 bool pretty, int indent, int level) {
+  if (size == 0) {
     out.append("[]", 2);
     return;
   }
 
   out.put('[');
-  bool first = true;
-  for (const auto& item : array) {
-    if (!first) {
+  for (std::uint32_t i = 0; i < size; ++i) {
+    if (i != 0) {
       out.put(',');
     }
-    first = false;
     if (pretty) {
       append_newline_and_indent(out, level + 1, indent);
     }
-    print_value(item, out, pretty, indent, level + 1);
+    print_value(elements[i], out, pretty, indent, level + 1);
   }
   if (pretty) {
     append_newline_and_indent(out, level, indent);
@@ -221,51 +216,49 @@ void print_array(const Json::Array& array, Sink& out, bool pretty, int indent,
   out.put(']');
 }
 
-void print_value(const Json& value, Sink& out, bool pretty, int indent,
+void print_value(const Node& value, Sink& out, bool pretty, int indent,
                  int level) {
-  if (std::holds_alternative<std::nullptr_t>(value.value)) {
-    out.append("null", 4);
-  } else if (const auto* boolean = std::get_if<bool>(&value.value)) {
-    if (*boolean) {
-      out.append("true", 4);
-    } else {
-      out.append("false", 5);
-    }
-  } else if (const auto* number = std::get_if<double>(&value.value)) {
-    append_number(out, *number);
-  } else if (const auto* text = std::get_if<std::string>(&value.value)) {
-    append_escaped_string(out, *text);
-  } else if (const auto* object = std::get_if<Json::Object>(&value.value)) {
-    print_object(*object, out, pretty, indent, level);
-  } else if (const auto* array = std::get_if<Json::Array>(&value.value)) {
-    print_array(*array, out, pretty, indent, level);
+  switch (value.type) {
+    case Type::Null:
+      out.append("null", 4);
+      break;
+    case Type::Bool:
+      if (value.boolean) {
+        out.append("true", 4);
+      } else {
+        out.append("false", 5);
+      }
+      break;
+    case Type::Number:
+      append_number(out, value.number);
+      break;
+    case Type::String:
+      append_escaped_string(out, value.as_string());
+      break;
+    case Type::Array:
+      print_array(value.array.data, value.array.size, out, pretty, indent,
+                  level);
+      break;
+    case Type::Object:
+      print_object(value.object.data, value.object.size, out, pretty, indent,
+                   level);
+      break;
   }
-}
-
-std::string print_with_hint(const Json& value, bool pretty, int indent,
-                            std::size_t reserve_hint) {
-  Sink out(reserve_hint);
-  print_value(value, out, pretty, indent, 0);
-  return out.take();
 }
 
 }  // namespace
 
-std::string print_pretty(const Json& value, int indent) {
-  return print_with_hint(value, true, indent, 0);
-}
-
-std::string print_pretty(const Json& value, int indent,
+std::string print_pretty(const Node& value, int indent,
                          std::size_t reserve_hint) {
-  return print_with_hint(value, true, indent, reserve_hint);
+  Sink out(reserve_hint);
+  print_value(value, out, true, indent, 0);
+  return out.take();
 }
 
-std::string print_compact(const Json& value) {
-  return print_with_hint(value, false, 0, 0);
-}
-
-std::string print_compact(const Json& value, std::size_t reserve_hint) {
-  return print_with_hint(value, false, 0, reserve_hint);
+std::string print_compact(const Node& value, std::size_t reserve_hint) {
+  Sink out(reserve_hint);
+  print_value(value, out, false, 0, 0);
+  return out.take();
 }
 
 }  // namespace jotson

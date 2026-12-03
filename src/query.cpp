@@ -11,7 +11,7 @@ bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 }  // namespace
 
-const Json* query(const Json& root, std::string_view path, std::string& error) {
+const Node* query(const Node& root, std::string_view path, std::string& error) {
   error.clear();
   if (path.empty()) {
     error = "路径为空";
@@ -22,7 +22,7 @@ const Json* query(const Json& root, std::string_view path, std::string& error) {
     return nullptr;
   }
 
-  const Json* current = &root;
+  const Node* current = &root;
   std::size_t pos = 0;
   while (pos < path.size()) {
     if (path[pos] == '.') {
@@ -67,7 +67,7 @@ const Json* query(const Json& root, std::string_view path, std::string& error) {
       }
       ++pos;  // 跳过 ']'
 
-      current = current->at_index(index);
+      current = current->at(index);
       if (current == nullptr) {
         error = "数组下标越界";
         return nullptr;

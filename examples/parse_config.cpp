@@ -1,7 +1,6 @@
+#include <cstdint>
 #include <iostream>
-#include <string>
 #include <string_view>
-#include <variant>
 
 #include "jotson/parser.hpp"
 #include "jotson/printer.hpp"
@@ -14,25 +13,25 @@ int main() {
   })";
 
   try {
-    const jotson::Json doc = jotson::Parser(text).parse();
+    const jotson::Document document = jotson::parse(text);
+    const jotson::Node& root = document.root();
 
-    if (const jotson::Json* device = doc.find("device")) {
-      if (const auto* name = std::get_if<std::string>(&device->value)) {
-        std::cout << "device: " << *name << "\n";
+    if (const jotson::Node* device = root.find("device")) {
+      if (device->is_string()) {
+        std::cout << "device: " << device->as_string() << "\n";
       }
     }
 
-    if (const jotson::Json* pins = doc.find("pins")) {
-      if (const auto* array = std::get_if<jotson::Json::Array>(&pins->value)) {
-        for (const jotson::Json& item : *array) {
-          if (const auto* pin = std::get_if<double>(&item.value)) {
-            std::cout << "pin: " << *pin << "\n";
-          }
+    if (const jotson::Node* pins = root.find("pins")) {
+      for (std::uint32_t i = 0; i < pins->size(); ++i) {
+        const jotson::Node* pin = pins->at(i);
+        if (pin != nullptr && pin->is_number()) {
+          std::cout << "pin: " << pin->as_number() << "\n";
         }
       }
     }
 
-    std::cout << jotson::print_compact(doc) << "\n";
+    std::cout << jotson::print_compact(document) << "\n";
   } catch (const jotson::JsonError& error) {
     std::cerr << error.line << ":" << error.column << ": " << error.what()
               << "\n";

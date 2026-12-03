@@ -2,6 +2,8 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -22,7 +24,7 @@ void print_usage(std::ostream& out) {
 enum class ReadStatus { Ok, OpenFailed, ReadFailed };
 
 // 普通文件按大小一次读完；非 seekable 输入退化为分块读取。
-std::string read_file(const std::string& path, ReadStatus& status) {
+std::vector<char> read_file(const std::string& path, ReadStatus& status) {
   std::ifstream file(path, std::ios::binary);
   if (!file) {
     status = ReadStatus::OpenFailed;
@@ -34,17 +36,17 @@ std::string read_file(const std::string& path, ReadStatus& status) {
   if (end < 0) {
     // 管道、FIFO 等无法 seek，从当前位置分块读取。
     file.clear();
-    std::string content;
+    std::vector<char> content;
     char buffer[1 << 16];
     while (file) {
       file.read(buffer, sizeof(buffer));
-      content.append(buffer, static_cast<std::size_t>(file.gcount()));
+      content.insert(content.end(), buffer, buffer + file.gcount());
     }
     status = file.bad() ? ReadStatus::ReadFailed : ReadStatus::Ok;
     return content;
   }
 
-  std::string content(static_cast<std::size_t>(end), '\0');
+  std::vector<char> content(static_cast<std::size_t>(end));
   file.seekg(0, std::ios::beg);
   if (!content.empty() &&
       !file.read(content.data(), static_cast<std::streamsize>(content.size()))) {
@@ -55,18 +57,18 @@ std::string read_file(const std::string& path, ReadStatus& status) {
   return content;
 }
 
-// stdin 用 stdio 分块读取，避免 istreambuf_iterator 的逐字符开销。
-std::string read_stdin() {
+// stdin 用 stdio 分块读取，避免逐字符开销。
+std::vector<char> read_stdin() {
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
 #endif
   std::setvbuf(stdin, nullptr, _IOFBF, 1 << 20);
 
-  std::string content;
+  std::vector<char> content;
   char buffer[1 << 16];
   std::size_t count = 0;
   while ((count = std::fread(buffer, 1, sizeof(buffer), stdin)) > 0) {
-    content.append(buffer, count);
+    content.insert(content.end(), buffer, buffer + count);
   }
   return content;
 }
@@ -106,7 +108,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::string content;
+  std::vector<char> content;
   std::string source = "<stdin>";
   if (has_file) {
     ReadStatus status = ReadStatus::Ok;
@@ -125,11 +127,11 @@ int main(int argc, char** argv) {
   }
 
   try {
-    const jotson::Json value = jotson::Parser(content).parse();
+    const jotson::Document document = jotson::parse(std::move(content));
     if (has_query) {
       std::string query_error;
-      const jotson::Json* selected =
-          jotson::query(value, query_path, query_error);
+      const jotson::Node* selected =
+          jotson::query(document, query_path, query_error);
       if (selected == nullptr) {
         std::cerr << "查询失败: " << query_error << "\n";
         return 1;
@@ -138,10 +140,13 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (compact) {
-      std::cout << jotson::print_compact(value, content.size() * 3 / 5)
+      std::cout << jotson::print_compact(
+                       document.root(), document.source().size() * 3 / 5)
                 << '\n';
     } else {
-      std::cout << jotson::print_pretty(value, 2, content.size()) << '\n';
+      std::cout << jotson::print_pretty(document.root(), 2,
+                                        document.source().size())
+                << '\n';
     }
   } catch (const jotson::JsonError& error) {
     std::cerr << source << ":" << error.line << ":" << error.column << ": "

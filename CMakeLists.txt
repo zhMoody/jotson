@@ -12,14 +12,13 @@ option(JOTSON_BUILD_EXAMPLES "Build the examples" ON)
 # 库本体：不包含 src/main.cpp。
 add_library(jotson
   src/value.cpp
-  src/lexer.cpp
   src/parser.cpp
   src/printer.cpp
   src/query.cpp
 )
 add_library(jotson::jotson ALIAS jotson)
 
-target_compile_features(jotson PUBLIC cxx_std_20)
+target_compile_features(jotson PUBLIC cxx_std_17)
 target_include_directories(jotson PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>

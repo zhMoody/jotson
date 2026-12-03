@@ -1,15 +1,15 @@
 # Jotson
 
-> a small, dependency-free JSON toolkit
+> a small, fast, dependency-free JSON toolkit
 
-手写 JSON 解析器（C++20），同时提供命令行工具 `jsonfmt` 和可复用的静态库 `jotson`。
-无第三方依赖，适合作为嵌入式/桌面项目里的小型 JSON 解析组件。
-
-> 定位是练手项目，不是 nlohmann/json 的生产级替代。
+C++17 手写 JSON 解析器，提供命令行工具 `jsonfmt` 和可复用库 `jotson`。
+核心是 **flat arena DOM + 零拷贝字符串 + SWAR 扫描**，无第三方依赖。
 
 ## 特性
 
-- 手写递归下降解析，覆盖 RFC 8259 的常见 JSON 语法
+- **扁平 DOM**：`Node` 固定 24 字节，容器是 arena 内的连续数组，没有每节点 `std::variant` / `vector`
+- **零拷贝字符串**：无转义的字符串直接指向输入 buffer；只有含转义/`\u` 的字符串解码到 arena
+- **arena 分配**：解析期间只做 bump 分配，析构整块释放
 - object 保持键顺序，重复键保留首次出现位置、值以后者为准
 - pretty（2 空格缩进）/ compact 输出
 - 路径查询：`.users[0].name`
@@ -18,11 +18,11 @@
 
 ## 限制
 
-- 全量读入 + DOM 树，没有流式解析，不适合超大文件
+- 全量读入 + DOM，没有流式解析；内存约为输入的 3–4 倍
 - 数字统一存 `double`，不保留任意精度
 - 不支持注释、JSON5、BOM
 - 容器嵌套上限 512 层（嵌入式场景建议调低，见下文）
-- 性能不是优化目标
+- 新代码，生产使用前请做充分测试
 
 ## 构建
 
@@ -81,19 +81,19 @@ target_link_libraries(your_app PRIVATE jotson::jotson)
 
 ```bash
 make lib
-c++ -std=c++20 -Iinclude your_app.cpp -L. -ljotson
+c++ -std=c++17 -Iinclude your_app.cpp -L. -ljotson
 ```
 
 ### 直接拷贝源码
 
-把 `include/json/` 与 `src/*.cpp`（不含 `main.cpp`）加入自己的工程即可。
+把 `include/jotson/` 与 `src/*.cpp`（不含 `main.cpp`）加入自己的工程即可。
 
 ## API 示例
 
 ```cpp
+#include <cstdint>
 #include <string>
 #include <string_view>
-#include <variant>
 
 #include "jotson/parser.hpp"
 #include "jotson/printer.hpp"
@@ -101,26 +101,27 @@ c++ -std=c++20 -Iinclude your_app.cpp -L. -ljotson
 
 void handle(std::string_view text) {
   try {
-    jotson::Json doc = jotson::Parser(text).parse();  // text 必须在 parse() 期间有效
+    // 拷贝输入；若已有 std::vector<char>，用 parse(std::move(buffer)) 零拷贝接管
+    jotson::Document doc = jotson::parse(text);
+    const jotson::Node& root = doc.root();
 
-    if (const jotson::Json* host = doc.find("host")) {
-      if (const auto* s = std::get_if<std::string>(&host->value)) {
-        // *s
-      }
+    if (const jotson::Node* host = root.find("host");
+        host != nullptr && host->is_string()) {
+      std::string_view name = host->as_string();
     }
 
-    if (const jotson::Json* pins = doc.find("pins")) {
-      if (const auto* arr = std::get_if<jotson::Json::Array>(&pins->value)) {
-        for (const jotson::Json& item : *arr) {
-          if (const auto* n = std::get_if<double>(&item.value)) {
-            // *n
-          }
+    if (const jotson::Node* pins = root.find("pins");
+        pins != nullptr && pins->is_array()) {
+      for (std::uint32_t i = 0; i < pins->size(); ++i) {
+        const jotson::Node* item = pins->at(i);
+        if (item != nullptr && item->is_number()) {
+          double value = item->as_number();
         }
       }
     }
 
-    std::string err;
-    if (const jotson::Json* v = jotson::query(doc, ".wifi.ssid", err)) {
+    std::string error;
+    if (const jotson::Node* v = jotson::query(doc, ".wifi.ssid", error)) {
       // 用 *v
     }
 
@@ -131,60 +132,81 @@ void handle(std::string_view text) {
 }
 ```
 
-- `find(key)` 只对 object 生效，`at_index(i)` 只对 array 生效，类型不符返回 `nullptr`
-- 取具体类型用 `std::get_if<T>(&node->value)`，避免 `std::get` 抛 `bad_variant_access`
-- `query(root, path, error)` 失败返回 `nullptr`，原因写入 `error`
-- 打印大文档时可传 `reserve_hint` 减少输出扩容：`print_compact(value, input.size() * 3 / 5)`
+- `Document` 持有输入 buffer 与 arena；可移动，不可拷贝
+- `parse(std::string_view)` 会复制输入；`parse(std::vector<char>)` 接管 buffer，避免拷贝
+- `Node::find` 只对 object 生效，`Node::at` 只对 array 生效，类型不符返回 `nullptr`
+- `as_bool()` / `as_number()` / `as_string()` 是前置条件访问，先用 `is_*()` 判断
+- 无转义字符串的生命周期与 `Document` 绑定，不要保存 `string_view` 超过 `Document`
+- 打印大文档时可传 `reserve_hint`：`print_compact(doc, input.size() * 3 / 5)`
 
-完整示例见 `examples/parse_config.cpp`，`make` 后可运行 `./build/jotson_example`（CMake）或自行编译。
+完整示例见 `examples/parse_config.cpp`，CMake 构建后运行 `./build/jotson_example`。
+
+## 架构
+
+```
+输入 buffer（Document 持有）
+      │
+      ├─ 无转义字符串 ──────────────► Node.string 指向输入
+      ├─ 转义字符串 ──► 解码到 arena ► Node.string 指向 arena
+      │
+arena（4 KiB 起步，倍增到 4 MiB）
+      ├─ Node[]   连续数组元素
+      └─ Member[] 连续 object 成员（key + Node）
+```
+
+- `Node`：24 字节，`Type` + union（bool / double / string_view / 数组/对象指针）
+- `Member`：40 字节，`string_view key` + `Node value`
+- 解析器用 SWAR（8 字节）扫描字符串，常见整数和简单小数走快路径
+- 错误位置只在抛错时按字节 offset 反算行号/列号，正常路径不维护行列
 
 ## ESP32 / 嵌入式
 
-把 `include/json/` 和 `src/*.cpp`（不含 `main.cpp`）做成 ESP-IDF component：
+把 `include/jotson/` 和 `src/*.cpp`（不含 `main.cpp`）做成 ESP-IDF component：
 
 ```cmake
 # components/jotson/CMakeLists.txt
 idf_component_register(
-    SRCS "src/value.cpp" "src/lexer.cpp" "src/parser.cpp"
+    SRCS "src/value.cpp" "src/parser.cpp"
          "src/printer.cpp" "src/query.cpp"
     INCLUDE_DIRS "include")
 ```
 
 主组件加 `REQUIRES jotson`。Arduino-ESP32 放到 `lib/jotson/src/` 即可。
 
-四个注意事项：
+注意事项：
 
 1. **异常**：实现依赖 `throw JsonError`，`-fno-exceptions` 无法编译。ESP-IDF 默认关闭异常，需要在 `sdkconfig` 打开 `CONFIG_COMPILER_CXX_EXCEPTIONS=y`。
-2. **C++ 标准**：代码使用 C++20 的 `operator== = default`；只支持 C++17 的工具链需改成手写比较。浮点 `std::from_chars/to_chars` 需要 GCC 11+（ESP-IDF 5.x ✅，Arduino-ESP32 2.x ❌）。
-3. **栈深度**：`kMaxDepth = 512`，而 MCU 任务栈通常只有几 KB。建议把 `include/json/parser.hpp` 中的 `kMaxDepth` 调到 32–64。
-4. **内存**：`sizeof(jotson::Json) = 32` 字节/节点 + 字符串/vector 堆分配，输入还需整块驻留内存。适合几 KB 的配置/消息，不适合大 JSON。
+2. **C++ 标准**：C++17 即可；浮点 `std::from_chars/to_chars` 需要 GCC 11+（ESP-IDF 5.x ✅，Arduino-ESP32 2.x ❌）。
+3. **栈深度**：`kMaxDepth = 512` 在 `src/parser.cpp`，MCU 任务栈通常只有几 KB，建议调到 32–64。
+4. **内存**：`Node` 24 字节 + `Member` 40 字节；arena 从 4 KiB 块起步、倍增到 4 MiB。输入需要整块驻留。适合几 KB 到几 MB 的配置/消息，不适合大文件。
+5. **零拷贝**：字符串可能指向输入 buffer，`Document` 必须比所有 `Node` / `string_view` 活得久。
 
 ## 性能
 
-`tests/sample-1m.json`（1,000,045 行，18.35 MB，`-O2`，Apple M1 Pro）：
+`tests/sample-1m.json`（1,000,045 行，18.35 MB，Apple M1 Pro，`-O2`）：
 
-| 操作 | 优化前 | 现在 |
+| 操作 | 旧 DOM 核心 | flat core |
 |---|---|---|
-| 进程内只解析 | 61 ms | ~50 ms |
-| 解析 + compact | 97 ms | ~68 ms |
-| 解析 + pretty | 108 ms | ~75 ms |
-| CLI compact | 170 ms | ~81 ms |
-| CLI pretty | 180 ms | ~86 ms |
-| CLI query | 130 ms | ~64 ms |
+| 进程内只解析 | 50 ms / ~0.37 GB/s | **~18 ms / ~1.0 GB/s** |
+| 解析 + compact | 68 ms | ~34 ms |
+| 解析 + pretty | 75 ms | ~41 ms |
+| CLI compact | 81 ms | **47 ms** |
+| CLI pretty | 86 ms | **53 ms** |
+| CLI query | 64 ms | **30 ms** |
 
-10k 行：CLI compact 约 3.5 ms，stdin 约 3.7 ms。解析吞吐约 350–370 MB/s；峰值内存约 84–91 MiB。
+10k 行：CLI compact 约 3.8 ms。峰值内存从 84–91 MiB 降到约 60–67 MiB。
 
-主要优化：按大小一次读取文件、stdio 分块读 stdin、容器预留、Printer 顺序写入缓冲、字符串批量转义、字符串 SWAR 扫描、整数快路径。详细记录见
+优化记录见 `discuss/2026-12-03-flat-core-rewrite.md`；上一代核心的优化记录见
 `discuss/2026-12-03-performance-optimization.md`。
 
 ## 目录结构
 
 ```
-include/json/   公开头文件（value / error / lexer / parser / printer / query）
-src/            实现与 CLI（main.cpp）
-tests/          单元测试与测试数据
-examples/       库调用示例
-cmake/          CMake package 配置模板
+include/jotson/  公开头文件（value / error / parser / printer / query）
+src/             实现与 CLI（main.cpp）
+tests/           单元测试与测试数据
+examples/        库调用示例
+cmake/           CMake package 配置模板
 ```
 
 ## License

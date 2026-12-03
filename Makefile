@@ -1,5 +1,5 @@
 CXX      ?= c++
-CXXFLAGS ?= -std=c++20 -O2 -g -Wall -Wextra -Iinclude
+CXXFLAGS ?= -std=c++17 -O2 -g -Wall -Wextra -Iinclude
 
 TARGET   := jsonfmt
 TEST_BIN := test_json
