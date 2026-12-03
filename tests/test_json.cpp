@@ -1,5 +1,9 @@
+#include <charconv>
+#include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <iostream>
+#include <random>
 #include <string>
 #include <variant>
 #include <vector>
@@ -28,6 +32,10 @@ void check_json_error(Fn&& fn, std::size_t line, std::size_t column) {
   try {
     fn();
   } catch (const jotson::JsonError& e) {
+    if (e.line != line || e.column != column) {
+      std::cerr << "expected error at " << line << ":" << column << ", got "
+                << e.line << ":" << e.column << " (" << e.what() << ")\n";
+    }
     CHECK(e.line == line);
     CHECK(e.column == column);
     return;
@@ -259,6 +267,119 @@ void test_query() {
   CHECK(jotson::query(root, ".", err) == nullptr);
 }
 
+void test_number_fast_paths() {
+  const char* integers[] = {"0",           "-0",          "1",
+                            "-1",          "99999",       "100000",
+                            "9007199254740992", "9007199254740993",
+                            "123456789012345678", "999999999999999999"};
+  for (const char* text : integers) {
+    const jotson::Json parsed = jotson::Parser(text).parse();
+    double expected = 0;
+    const auto result =
+        std::from_chars(text, text + std::strlen(text), expected);
+    CHECK(result.ec == std::errc());
+    const double actual = std::get<double>(parsed.value);
+    CHECK(actual == expected);
+    CHECK(std::signbit(actual) == std::signbit(expected));
+  }
+
+  // 打印快路径必须与 to_chars(double) 的最短往返表示一致。
+  const double values[] = {0.0,     -0.0,      1.0,      -1.0,
+                           99999.0, -99999.0,  100000.0, -100000.0,
+                           1e5,     1e20,      1e-7,     123456.0,
+                           -123456.0, 99999.5};
+  for (double value : values) {
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    CHECK(jotson::print_compact(Json(value)) == std::string(buffer, result.ptr));
+  }
+}
+
+void test_number_fast_paths_randomized() {
+  std::mt19937 rng(20261203);
+  for (int i = 0; i < 2000; ++i) {
+    std::uint64_t magnitude = 0;
+    const int digits = 1 + static_cast<int>(rng() % 18);
+    for (int d = 0; d < digits; ++d) {
+      magnitude = magnitude * 10 + (rng() % 10);
+    }
+    const bool negative = (rng() & 1U) != 0;
+    const std::string text =
+        (negative ? "-" : "") + std::to_string(magnitude);
+
+    double expected = 0;
+    const auto result =
+        std::from_chars(text.data(), text.data() + text.size(), expected);
+    CHECK(result.ec == std::errc());
+
+    const double actual =
+        std::get<double>(jotson::Parser(text).parse().value);
+    CHECK(actual == expected);
+    CHECK(std::signbit(actual) == std::signbit(expected));
+  }
+
+  // 打印快路径与 to_chars(double) 在阈值附近逐值对比。
+  for (int value = -2000; value <= 2000; ++value) {
+    const double number = static_cast<double>(value) * 50.0;
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), number);
+    CHECK(jotson::print_compact(Json(number)) ==
+          std::string(buffer, result.ptr));
+  }
+}
+
+void test_lexer_string_boundaries() {
+  // 长度 0..17：覆盖 8 字节 SWAR 窗口边界。
+  for (std::size_t length = 0; length <= 17; ++length) {
+    const std::string content(length, 'a');
+    const std::string literal = "\"" + content + "\"";
+    const auto token = jotson::Lexer(literal).next();
+    CHECK(token.type == jotson::TokenType::String);
+    CHECK(token.text == content);
+  }
+
+  // 转义字符位于 8 字节窗口内不同位置。
+  for (std::size_t position = 0; position <= 17; ++position) {
+    const std::string prefix(position, 'a');
+    const std::string literal = "\"" + prefix + "\\\"" + "bbbbb" + "\"";
+    const auto token = jotson::Lexer(literal).next();
+    CHECK(token.type == jotson::TokenType::String);
+    CHECK(token.text == prefix + "\"" + "bbbbb");
+  }
+
+  // 多字节 UTF-8 跨过 8 字节边界时必须原样保留。
+  const std::string utf8 = std::string(5, 'a') + "\xE4\xBD\xA0" +
+                           std::string(5, 'b') + "\xF0\x9F\x98\x80";
+  const std::string utf8_literal = "\"" + utf8 + "\"";
+  CHECK(jotson::Lexer(utf8_literal).next().text == utf8);
+
+  // 超过 SSO 阈值的长字符串 + 中间转义。
+  const std::string long_prefix(100, 'x');
+  const std::string long_suffix(100, 'y');
+  const std::string long_literal =
+      "\"" + long_prefix + "\\\\" + long_suffix + "\"";
+  CHECK(jotson::Lexer(long_literal).next().text ==
+        long_prefix + "\\" + long_suffix);
+
+  // 长普通片段后的裸控制字符，列号取该字符位置。
+  check_json_error(
+      [] {
+        const std::string input = "\"" + std::string(20, 'a') + "\n\"";
+        jotson::Lexer lexer(input);
+        lexer.next();
+      },
+      1, 22);
+
+  // 长普通片段后未闭合，报 token 起点。
+  check_json_error(
+      [] {
+        const std::string input = "\"" + std::string(20, 'a');
+        jotson::Lexer lexer(input);
+        lexer.next();
+      },
+      1, 1);
+}
+
 int main() {
   test_value();
   test_lexer_punctuation();
@@ -274,6 +395,9 @@ int main() {
   test_print_containers();
   test_print_roundtrip();
   test_query();
+  test_number_fast_paths();
+  test_number_fast_paths_randomized();
+  test_lexer_string_boundaries();
   if (g_failures != 0) {
     std::cerr << g_failures << " check(s) failed\n";
     return 1;

@@ -7,6 +7,14 @@
 #include "jotson/error.hpp"
 
 namespace jotson {
+namespace {
+
+// 典型配置/记录对象的键数远少于默认扩容后的容量，预留可减少 vector 搬迁。
+// 依据 1M 行基准（object 4 / array 4）选择，改为其它语料时应重新测量。
+constexpr std::size_t kObjectReserve = 4;
+constexpr std::size_t kArrayReserve = 4;
+
+}  // namespace
 
 Parser::Parser(std::string_view input)
     : lexer_(input), current_(lexer_.next()) {}
@@ -67,6 +75,7 @@ Json Parser::parse_object(int depth) {
     advance();
     return Json(std::move(object));
   }
+  object.reserve(kObjectReserve);
 
   while (true) {
     if (current_.type != TokenType::String) {
@@ -116,6 +125,7 @@ Json Parser::parse_array(int depth) {
     advance();
     return Json(std::move(array));
   }
+  array.reserve(kArrayReserve);
 
   while (true) {
     array.push_back(parse_value(depth + 1));

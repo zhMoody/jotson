@@ -134,6 +134,7 @@ void handle(std::string_view text) {
 - `find(key)` 只对 object 生效，`at_index(i)` 只对 array 生效，类型不符返回 `nullptr`
 - 取具体类型用 `std::get_if<T>(&node->value)`，避免 `std::get` 抛 `bad_variant_access`
 - `query(root, path, error)` 失败返回 `nullptr`，原因写入 `error`
+- 打印大文档时可传 `reserve_hint` 减少输出扩容：`print_compact(value, input.size() * 3 / 5)`
 
 完整示例见 `examples/parse_config.cpp`，`make` 后可运行 `./build/jotson_example`（CMake）或自行编译。
 
@@ -160,16 +161,21 @@ idf_component_register(
 
 ## 性能
 
-`tests/sample-1m.json`（1,000,045 行，18.35 MB，`-O2`）：
+`tests/sample-1m.json`（1,000,045 行，18.35 MB，`-O2`，Apple M1 Pro）：
 
-| 操作 | 耗时 |
-|---|---|
-| 只解析 | 61 ms |
-| 解析 + compact | 97 ms |
-| 解析 + pretty | 108 ms |
-| CLI 端到端 pretty | 187 ms |
+| 操作 | 优化前 | 现在 |
+|---|---|---|
+| 进程内只解析 | 61 ms | ~50 ms |
+| 解析 + compact | 97 ms | ~68 ms |
+| 解析 + pretty | 108 ms | ~75 ms |
+| CLI compact | 170 ms | ~81 ms |
+| CLI pretty | 180 ms | ~86 ms |
+| CLI query | 130 ms | ~64 ms |
 
-解析吞吐约 300 MB/s；峰值内存约 90–106 MiB。
+10k 行：CLI compact 约 3.5 ms，stdin 约 3.7 ms。解析吞吐约 350–370 MB/s；峰值内存约 84–91 MiB。
+
+主要优化：按大小一次读取文件、stdio 分块读 stdin、容器预留、Printer 顺序写入缓冲、字符串批量转义、字符串 SWAR 扫描、整数快路径。详细记录见
+`discuss/2026-12-03-performance-optimization.md`。
 
 ## 目录结构
 

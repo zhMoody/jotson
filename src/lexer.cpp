@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <system_error>
 
@@ -12,6 +13,26 @@ bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 bool is_alpha(char c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+constexpr std::uint64_t kByteOnes = 0x0101010101010101ULL;
+constexpr std::uint64_t kByteHigh = 0x8080808080808080ULL;
+
+// 检测 8 字节字中是否存在零字节。可能误报，但不会漏报；误报只会退回标量扫描。
+std::uint64_t has_zero_byte(std::uint64_t word) {
+  return (word - kByteOnes) & ~word & kByteHigh;
+}
+
+// 判断 8 字节字中是否含有需要特殊处理的字节："、"\" 或 < 0x20 的控制字符。
+bool has_string_special(std::uint64_t word) {
+  const std::uint64_t quotes =
+      has_zero_byte(word ^ 0x2222222222222222ULL);
+  const std::uint64_t backslashes =
+      has_zero_byte(word ^ 0x5C5C5C5C5C5C5C5CULL);
+  // 高位字节（UTF-8 续字节）不会命中 < 0x20 的判断。
+  const std::uint64_t controls =
+      (word - 0x2020202020202020ULL) & ~word & kByteHigh;
+  return (quotes | backslashes | controls) != 0;
 }
 
 // 把 Unicode 码点按 UTF-8 追加到字符串。
@@ -137,6 +158,34 @@ Token Lexer::lex_string() {
 
   std::string out;
   while (!at_end()) {
+    // 先整段拷贝不含特殊字符的普通字节：8 字节一组检查，
+    // 命中的块再按字节确认，避免逐字符 push_back。
+    const std::size_t run_start = pos_;
+    std::size_t i = pos_;
+    const std::size_t size = input_.size();
+    while (i + 8 <= size) {
+      std::uint64_t word = 0;
+      std::memcpy(&word, input_.data() + i, sizeof(word));
+      if (has_string_special(word)) {
+        break;
+      }
+      i += 8;
+    }
+    while (i < size) {
+      const char c = input_[i];
+      if (c == '"' || c == '\\' ||
+          static_cast<unsigned char>(c) < 0x20) {
+        break;
+      }
+      ++i;
+    }
+    if (i > run_start) {
+      out.append(input_.data() + run_start, i - run_start);
+      column_ += i - run_start;
+      pos_ = i;
+      continue;
+    }
+
     const std::size_t char_line = line_;
     const std::size_t char_column = column_;
     const char c = peek();
@@ -224,12 +273,7 @@ Token Lexer::lex_string() {
     }
 
     // 字符串中不允许出现裸控制字符。
-    if (static_cast<unsigned char>(c) < 0x20) {
-      fail("control character in string", char_line, char_column);
-    }
-
-    out.push_back(c);
-    advance();
+    fail("control character in string", char_line, char_column);
   }
 
   fail("unterminated string", start_line, start_column);
@@ -285,6 +329,25 @@ Token Lexer::lex_number() {
   }
 
   const std::string_view raw = input_.substr(begin, pos_ - begin);
+
+  // 纯整数且不超过 18 位时，uint64 累加后转 double，避免 from_chars 的通用路径。
+  // 18 位保证不溢出 uint64；整数转 double 与十进制转 double 同为就近舍入。
+  const bool negative = raw.front() == '-';
+  const std::size_t digits = raw.size() - (negative ? 1 : 0);
+  if (digits <= 18 && raw.find_first_of(".eE") == std::string_view::npos) {
+    std::uint64_t magnitude = 0;
+    for (std::size_t i = negative ? 1 : 0; i < raw.size(); ++i) {
+      magnitude = magnitude * 10 + static_cast<std::uint64_t>(raw[i] - '0');
+    }
+    double value = static_cast<double>(magnitude);
+    if (negative) {
+      value = -value;
+    }
+    Token token{TokenType::Number, std::string(raw), value, start_line,
+                start_column};
+    return token;
+  }
+
   double value = 0;
   const auto result =
       std::from_chars(raw.data(), raw.data() + raw.size(), value);

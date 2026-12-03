@@ -1,7 +1,12 @@
+#include <cstdio>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <string>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "jotson/error.hpp"
 #include "jotson/parser.hpp"
@@ -14,9 +19,56 @@ void print_usage(std::ostream& out) {
   out << "usage: jsonfmt [-c|--compact] [-q PATH] [-h|--help] [file]\n";
 }
 
-std::string read_all(std::istream& in) {
-  return std::string(std::istreambuf_iterator<char>(in),
-                     std::istreambuf_iterator<char>());
+enum class ReadStatus { Ok, OpenFailed, ReadFailed };
+
+// 普通文件按大小一次读完；非 seekable 输入退化为分块读取。
+std::string read_file(const std::string& path, ReadStatus& status) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    status = ReadStatus::OpenFailed;
+    return {};
+  }
+
+  file.seekg(0, std::ios::end);
+  const std::streampos end = file.tellg();
+  if (end < 0) {
+    // 管道、FIFO 等无法 seek，从当前位置分块读取。
+    file.clear();
+    std::string content;
+    char buffer[1 << 16];
+    while (file) {
+      file.read(buffer, sizeof(buffer));
+      content.append(buffer, static_cast<std::size_t>(file.gcount()));
+    }
+    status = file.bad() ? ReadStatus::ReadFailed : ReadStatus::Ok;
+    return content;
+  }
+
+  std::string content(static_cast<std::size_t>(end), '\0');
+  file.seekg(0, std::ios::beg);
+  if (!content.empty() &&
+      !file.read(content.data(), static_cast<std::streamsize>(content.size()))) {
+    status = ReadStatus::ReadFailed;
+    return {};
+  }
+  status = ReadStatus::Ok;
+  return content;
+}
+
+// stdin 用 stdio 分块读取，避免 istreambuf_iterator 的逐字符开销。
+std::string read_stdin() {
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+#endif
+  std::setvbuf(stdin, nullptr, _IOFBF, 1 << 20);
+
+  std::string content;
+  char buffer[1 << 16];
+  std::size_t count = 0;
+  while ((count = std::fread(buffer, 1, sizeof(buffer), stdin)) > 0) {
+    content.append(buffer, count);
+  }
+  return content;
 }
 
 }  // namespace
@@ -57,15 +109,19 @@ int main(int argc, char** argv) {
   std::string content;
   std::string source = "<stdin>";
   if (has_file) {
-    std::ifstream file(path);
-    if (!file) {
+    ReadStatus status = ReadStatus::Ok;
+    content = read_file(path, status);
+    if (status == ReadStatus::OpenFailed) {
       std::cerr << "jsonfmt: cannot open " << path << "\n";
       return 1;
     }
-    content = read_all(file);
+    if (status == ReadStatus::ReadFailed) {
+      std::cerr << "jsonfmt: cannot read " << path << "\n";
+      return 1;
+    }
     source = path;
   } else {
-    content = read_all(std::cin);
+    content = read_stdin();
   }
 
   try {
@@ -82,9 +138,10 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (compact) {
-      std::cout << jotson::print_compact(value) << '\n';
+      std::cout << jotson::print_compact(value, content.size() * 3 / 5)
+                << '\n';
     } else {
-      std::cout << jotson::print_pretty(value) << '\n';
+      std::cout << jotson::print_pretty(value, 2, content.size()) << '\n';
     }
   } catch (const jotson::JsonError& error) {
     std::cerr << source << ":" << error.line << ":" << error.column << ": "
