@@ -216,7 +216,7 @@ jotson::Document selected =
 - 未命中部分的语法错误不会被发现，适合可信输入
 - 重复键按首次命中处理；转义键、重复键探测失败等边界会回退到标量完整校验
 - `validate = false` 且输入足够大时启用 64 字节 SIMD 结构索引；NEON / AVX2 / SSE2 自动选择，没有 SIMD 或输入过小时退回标量路径
-- 154 MB 订单实测（Apple M1 Pro）：标量全量校验约 145–175 ms；快路径 `.orders[75000]` 约 35–37 ms（4.2–4.4 GB/s），`.orders[0]` 约 29–34 ms，最后一个元素约 41–47 ms（3.3–3.8 GB/s）
+- 154 MB 订单实测（Apple M1 Pro）：全量校验约 134 ms；快路径 `.orders[75000]` 约 31–37 ms（4.2–4.9 GB/s），`.orders[0]` 约 29–34 ms，最后一个元素约 41–47 ms（3.3–3.8 GB/s）
 
 ## SAX 单遍解析
 
@@ -385,5 +385,5 @@ std::string out = jotson::print_compact(array);  // [1,"two"]
 
 ## 嵌套深度
 
-默认上限 512 层，定义在 `src/parser.cpp` 和 `src/query_on_demand.cpp` 的 `kMaxDepth`。
+默认上限 512 层，统一定义在 `include/jotson/detail/lexer.hpp` 的 `kMaxDepth`。
 嵌入式场景可以一起调小。

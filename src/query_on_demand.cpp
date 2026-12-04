@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "jotson/detail/lexer.hpp"
 #include "jotson/detail/path.hpp"
 #include "jotson/detail/query_fast.hpp"
 #include "jotson/error.hpp"
@@ -16,7 +17,7 @@
 namespace jotson {
 namespace {
 
-constexpr int kMaxDepth = 512;
+constexpr int kMaxDepth = detail::kMaxDepth;
 constexpr std::uint64_t kMaxExactMantissa = 9007199254740992ULL;  // 2^53
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }

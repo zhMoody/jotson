@@ -58,9 +58,10 @@ $(LIB): $(LIB_OBJS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 install: $(LIB)
-	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include/jotson
+	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include/jotson $(DESTDIR)$(PREFIX)/include/jotson/detail
 	install -m 644 $(LIB) $(DESTDIR)$(PREFIX)/lib/
 	install -m 644 include/jotson/*.hpp $(DESTDIR)$(PREFIX)/include/jotson/
+	install -m 644 include/jotson/detail/*.hpp $(DESTDIR)$(PREFIX)/include/jotson/detail/
 
 # 生成 clangd / IntelliSense 使用的编译数据库。
 compile_commands.json: $(SRCS) tests/test_json.cpp tests/test_query_on_demand.cpp tests/test_sax.cpp tests/test_ndjson.cpp tests/test_ndjson_parallel.cpp
