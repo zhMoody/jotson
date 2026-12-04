@@ -1,6 +1,6 @@
 # Jotson
 
-> 零依赖、GB/s 级、24 字节节点的 C++17 JSON 工具包
+> 零依赖、GB/s 级、16 字节节点的 C++17 JSON 工具包
 
 一个手写的 JSON 解析器，提供命令行工具 `jsonfmt` 和可复用库 `jotson`。
 没有第三方依赖，没有运行时包袱，把速度、内存和可控性同时做到位。
@@ -8,7 +8,7 @@
 ## 为什么选 Jotson
 
 - **快**：18.35 MB / 100 万行文档，纯解析 **17–18 ms（约 1 GB/s）**，查询 **24 ms**
-- **省内存**：`Node` 固定 **24 字节**，容器是 arena 内的连续数组；查询只物化命中子树，峰值 RSS **19 MiB**
+- **省内存**：`Node` 固定 **16 字节**，容器是 arena 内的连续数组；查询只物化命中子树，峰值 RSS **19 MiB**
 - **零拷贝**：无转义字符串直接指向输入 buffer，不复制一个字节
 - **零依赖**：只要 C++17 标准库；头文件 + 几个 `.cpp` 就能放进任何工程
 - **查询不建整棵树**：`jsonfmt -q` 沿路径扫描，兄弟值只校验不落节点
@@ -25,7 +25,7 @@
 
 | 场景 | Jotson |
 |---|---|
-| 进程内纯解析 | **17–18 ms / 约 1.0 GB/s** |
+| 进程内纯解析 | **16–18 ms / 约 1.0–1.1 GB/s** |
 | 解析 + compact | 34 ms |
 | 解析 + pretty | 41 ms |
 | CLI compact | 47 ms |
@@ -223,7 +223,7 @@ jotson::parse_sax(text, revenue);
 ```
 
 - 不建 DOM，内存与输入同阶
-- 147 MB、150,000 条订单：DOM + 聚合 203 ms / 476 MiB，SAX + 聚合 160 ms / 149 MiB
+- 147 MB、150,000 条订单：DOM + 聚合约 172–199 ms / 414 MiB，SAX + 聚合 160 ms / 149 MiB
 - 回调与 `parse` 共用同一套词法扫描，错误行列号一致
 
 ## 流式 NDJSON
@@ -261,16 +261,16 @@ Counter total = merge(parts);
 ```
 输入 buffer（Document 持有）
       │
-      ├─ 无转义字符串 ──────────────► Node.string 指向输入
-      ├─ 转义字符串 ──► 解码到 arena ► Node.string 指向 arena
+      ├─ 无转义字符串 ──────────────► Node.data 指向输入
+      ├─ 转义字符串 ──► 解码到 arena ► Node.data 指向 arena
       │
 arena（4 KiB 起步，倍增到 4 MiB）
       ├─ Node[]   连续数组元素
       └─ Member[] 连续 object 成员（key + Node）
 ```
 
-- `Node`：24 字节，`Type` + union（bool / double / string_view / 数组/对象指针）
-- `Member`：40 字节，`string_view key` + `Node value`
+- `Node`：16 字节，`Type` + union（double / uint64 bits / 数据指针）+ `uint32` 长度；bool 存 bits
+- `Member`：64 位下 32 字节、32 位下 24 字节，`string_view key` + `Node value`
 - 每个容器先在栈上小内联缓冲里收集，结束后一次性拷入 arena
 - SWAR 8 字节扫描字符串，常见整数和简单小数走快路径
 - 错误位置只在抛错时按字节 offset 反算行号/列号，正常路径不维护行列
@@ -295,7 +295,7 @@ idf_component_register(
 1. **异常**：实现使用 `throw JsonError`，在 `sdkconfig` 打开 `CONFIG_COMPILER_CXX_EXCEPTIONS=y`
 2. **C++ 标准**：C++17 即可；浮点 `std::from_chars/to_chars` 需要 GCC 11+（ESP-IDF 5.x 原生支持）
 3. **栈深度**：`kMaxDepth = 512` 在 `src/parser.cpp`，可按任务栈大小调成 32–64
-4. **内存**：`Node` 24 字节 + `Member` 40 字节；arena 从 4 KiB 块起步、按需倍增，适合 KB 到 MB 级配置/消息
+4. **内存**：`Node` 16 字节；`Member` 64 位 32 字节、32 位 24 字节；arena 从 4 KiB 块起步、按需倍增，适合 KB 到 MB 级配置/消息
 5. **零拷贝**：字符串指向输入 buffer，`Document` 同时持有两者，生命周期天然一致
 
 ## 目录结构

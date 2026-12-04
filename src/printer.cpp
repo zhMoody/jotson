@@ -223,24 +223,24 @@ void print_value(const Node& value, Sink& out, bool pretty, int indent,
       out.append("null", 4);
       break;
     case Type::Bool:
-      if (value.boolean) {
+      if (value.as_bool()) {
         out.append("true", 4);
       } else {
         out.append("false", 5);
       }
       break;
     case Type::Number:
-      append_number(out, value.number);
+      append_number(out, value.as_number());
       break;
     case Type::String:
       append_escaped_string(out, value.as_string());
       break;
     case Type::Array:
-      print_array(value.array.data, value.array.size, out, pretty, indent,
+      print_array(value.elements(), value.size(), out, pretty, indent,
                   level);
       break;
     case Type::Object:
-      print_object(value.object.data, value.object.size, out, pretty, indent,
+      print_object(value.members(), value.size(), out, pretty, indent,
                    level);
       break;
   }

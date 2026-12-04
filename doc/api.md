@@ -251,7 +251,7 @@ Handler 需要实现上面九个方法，按 JSON 出现顺序同步回调：
 - 语法错误抛 `JsonError`，行列号与 `parse` 一致
 - 嵌套深度上限同样为 512
 - 不持有输入，调用方自己保证 `document_text` 的生命周期
-- 147 MB、150,000 条订单的实测：DOM + 聚合约 203 ms / 476 MiB RSS，SAX + 聚合约 160 ms / 149 MiB RSS
+- 147 MB、150,000 条订单的实测：DOM + 聚合约 172–199 ms / 414 MiB RSS，SAX + 聚合约 160 ms / 149 MiB RSS
 
 ## NDJSON / JSON Lines
 

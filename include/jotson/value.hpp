@@ -14,91 +14,80 @@ enum class Type : std::uint8_t { Null, Bool, Number, String, Array, Object };
 struct Node;
 struct Member;
 
-// 扁平 DOM 节点：24 字节，容器直接指向 arena 内的连续数组。
+// 扁平 DOM 节点：16 字节（yyjson 同级）。
 // 无转义的字符串指向输入 buffer，不拷贝。
 struct Node {
-  Type type = Type::Null;
   union {
-    bool boolean;
     double number;
-    struct {
-      const char* data;
-      std::uint32_t size;
-    } string;
-    struct {
-      Node* data;
-      std::uint32_t size;
-    } array;
-    struct {
-      Member* data;
-      std::uint32_t size;
-    } object;
+    std::uint64_t bits;
+    const void* data;
   };
+  std::uint32_t length;
+  Type type;
+  std::uint8_t reserved[3];
 
-  Node() : type(Type::Null), string{nullptr, 0} {}
+  Node() : bits(0), length(0), type(Type::Null), reserved{} {}
 
-  void set_null() { type = Type::Null; }
+  void set_null() {
+    bits = 0;
+    length = 0;
+    type = Type::Null;
+  }
   void set_bool(bool value) {
+    bits = value ? 1 : 0;
+    length = 0;
     type = Type::Bool;
-    boolean = value;
   }
   void set_number(double value) {
-    type = Type::Number;
     number = value;
+    length = 0;
+    type = Type::Number;
   }
   void set_string(std::string_view value) {
+    data = value.data();
+    length = static_cast<std::uint32_t>(value.size());
     type = Type::String;
-    string.data = value.data();
-    string.size = static_cast<std::uint32_t>(value.size());
   }
-  void set_array(Node* data, std::size_t size) {
+  void set_array(Node* value, std::size_t size) {
+    data = value;
+    length = static_cast<std::uint32_t>(size);
     type = Type::Array;
-    array.data = data;
-    array.size = static_cast<std::uint32_t>(size);
   }
-  void set_object(Member* data, std::size_t size) {
+  void set_object(Member* value, std::size_t size) {
+    data = value;
+    length = static_cast<std::uint32_t>(size);
     type = Type::Object;
-    object.data = data;
-    object.size = static_cast<std::uint32_t>(size);
   }
 
   static Node make_null() { return Node(); }
 
   static Node make_bool(bool value) {
     Node node;
-    node.type = Type::Bool;
-    node.boolean = value;
+    node.set_bool(value);
     return node;
   }
 
   static Node make_number(double value) {
     Node node;
-    node.type = Type::Number;
-    node.number = value;
+    node.set_number(value);
     return node;
   }
 
   static Node make_string(std::string_view value) {
     Node node;
-    node.type = Type::String;
-    node.string.data = value.data();
-    node.string.size = static_cast<std::uint32_t>(value.size());
+    node.set_string(value);
     return node;
   }
 
-  static Node make_array(Node* data, std::size_t size) {
+  static Node make_array(Node* value, std::size_t size) {
     Node node;
-    node.type = Type::Array;
-    node.array.data = data;
-    node.array.size = static_cast<std::uint32_t>(size);
+    node.set_array(value, size);
     return node;
   }
 
-  static Node make_object(Member* data, std::size_t size) {
+  static Node make_object(Member* value, std::size_t size) {
     Node node;
-    node.type = Type::Object;
-    node.object.data = data;
-    node.object.size = static_cast<std::uint32_t>(size);
+    node.set_object(value, size);
     return node;
   }
 
@@ -109,39 +98,36 @@ struct Node {
   bool is_array() const { return type == Type::Array; }
   bool is_object() const { return type == Type::Object; }
 
-  bool as_bool() const { return boolean; }
+  bool as_bool() const { return bits != 0; }
   double as_number() const { return number; }
-  std::string_view as_string() const { return {string.data, string.size}; }
+  std::string_view as_string() const {
+    return {static_cast<const char*>(data), length};
+  }
 
   const Node* elements() const {
-    return type == Type::Array ? array.data : nullptr;
+    return type == Type::Array ? static_cast<const Node*>(data) : nullptr;
   }
   const Member* members() const {
-    return type == Type::Object ? object.data : nullptr;
+    return type == Type::Object ? static_cast<const Member*>(data) : nullptr;
   }
 
   std::uint32_t size() const {
-    if (type == Type::Array) {
-      return array.size;
-    }
-    if (type == Type::Object) {
-      return object.size;
-    }
-    return 0;
+    return (type == Type::Array || type == Type::Object) ? length : 0;
   }
 
   // 仅当自身类型匹配且下标有效时返回元素，否则返回 nullptr。
   const Node* at(std::size_t index) const {
-    if (type != Type::Array || index >= array.size) {
+    if (type != Type::Array || index >= length) {
       return nullptr;
     }
-    return &array.data[index];
+    return elements() + index;
   }
 
   // 仅当自身是 object 时查找；找不到返回 nullptr。
   const Node* find(std::string_view key) const;
 };
 
+static_assert(sizeof(Node) == 16, "Node must stay 16 bytes");
 static_assert(std::is_trivially_copyable_v<Node>,
               "Node must be trivially copyable for arena bulk copies");
 
@@ -149,14 +135,19 @@ struct Member {
   std::string_view key;
   Node value;
 };
+// 64 位平台 Member 为 32 字节，32 位平台 string_view 为 8 字节、Member 为 24 字节。
+// 这里只约束 key + value 无额外 padding，不把具体数据模型写死。
+static_assert(sizeof(Member) == sizeof(std::string_view) + sizeof(Node),
+              "Member must hold a key and a value without padding");
 
 inline const Node* Node::find(std::string_view key) const {
   if (type != Type::Object) {
     return nullptr;
   }
-  for (std::uint32_t i = 0; i < object.size; ++i) {
-    if (object.data[i].key == key) {
-      return &object.data[i].value;
+  const Member* data = members();
+  for (std::uint32_t i = 0; i < length; ++i) {
+    if (data[i].key == key) {
+      return &data[i].value;
     }
   }
   return nullptr;
